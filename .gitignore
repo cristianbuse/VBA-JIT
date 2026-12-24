@@ -1,0 +1,8 @@
+# Ignore everything except tracked repo metadata, docs, and the main standalone module
+*
+!/.gitignore
+!/.gitattributes
+!/README.md
+!/API.md
+!/src/
+!/src/LibNativeJIT.bas
