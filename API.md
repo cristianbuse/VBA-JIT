@@ -2,7 +2,7 @@
 
 Complete reference for all public procedures, properties, types, and enums in [`src/LibNativeJIT.bas`](src/LibNativeJIT.bas).
 
-> **Platform Note:** Windows **64-bit Office (x64)** is tested and supported. Windows **32-bit Office (x86 / x32)** codegen is implemented but **not yet tested** on a live 32-bit host. On macOS (`#If Mac`), all methods safely no-op.
+> **Platform & Bootstrap Note:** Windows **64-bit Office (x64)** and **32-bit Office (x86 / x32)** are both live-tested and supported across **Excel, Word, and PowerPoint**. `LibNativeJIT` uses only **4 `kernel32` bootstrap `Declare` statements** (`VirtualAlloc`, `VirtualProtect`, `GetModuleHandleW`, `GetProcAddress`) and dispatches all remaining Win32, COM, anchor-window, and batched W^X publish/patch operations through a single persistent strict-W^X 4 KB `FastCallPage` thunk (with zero leaked pages across VBE End/Reset). On macOS (`#If Mac`), all methods safely no-op.
 
 ---
 
@@ -35,11 +35,11 @@ Compiles (or lazily arms) all eligible modules and classes in the VBA project.
 | Parameter | Default | Description |
 | :--- | :--- | :--- |
 | `uncheckedMath` | `False` | When `False`, preserves standard VBA overflow/bounds/division-by-zero checks. Set `True` for wrapping integer math and unchecked floating-point loops. |
-| `contextObject` | `Nothing` | Optional object belonging to the target VBA project (useful when compiling from an add-in into another workbook). Defaults to the host project. |
+| `contextObject` | `Nothing` | Optional object belonging to the target VBA project (useful when compiling from an add-in into another workbook/document/presentation). Defaults to `Nothing`, which auto-discovers the host VBA project across Excel, Word, and PowerPoint. |
 | `excludeModulesCsv` | `""` | Comma-separated list of module or class names to skip (case-insensitive), e.g. `"LegacyMod,DebugHelper"`. `LibNativeJIT` always skips itself automatically. |
-| `includeDocuments` | `True` | Include Excel/Office document modules (`ThisWorkbook`, worksheet modules). |
+| `includeDocuments` | `True` | Include Office document modules (`ThisWorkbook`, worksheet modules, `ThisDocument`, etc.). |
 | `includeClasses` | `True` | Include `.cls` class modules and UserForms. |
-| `lazy` | `True` | When `True` (x64), arms procedures in milliseconds and compiles each procedure on its first call. Set `False` to compile everything eagerly upfront. |
+| `lazy` | `True` | On **x64**, `True` arms procedures in milliseconds and compiles each procedure on its first call; set `False` to compile eagerly upfront. On **x32**, `CompileProject` always compiles eagerly upfront regardless of this flag. |
 
 **Returns:** Total number of procedures compiled (or armed when `lazy:=True`).
 
@@ -75,7 +75,7 @@ Returns a human-readable diagnostic report listing compiled procedures, fallback
 | :--- | :--- | :--- |
 | `contextObject` | `Nothing` | Optional target project object. |
 | `includeClasses` | `True` | Include class modules in the report. |
-| `includeDocuments` | `False` | Include document modules (`ThisWorkbook`, sheets). |
+| `includeDocuments` | `False` | Include document modules (`ThisWorkbook`, sheets, `ThisDocument`, etc.). |
 | `forceCompileLazy` | `False` | If `True`, forces any still-armed lazy procedures to compile immediately so you can see their compile status or fallback reason. |
 
 ```vb
@@ -329,7 +329,7 @@ Public Function CompileModulePreviewBytes( _
     Optional ByVal uncheckedMath As Boolean = False, _
     Optional ByVal contextObject As Object = Nothing) As Byte()
 ```
-Generates raw x64 or x86 machine-code bytes for a method/procedure **without** patching any live VTable or stub. Handy for inspecting emitted machine code or cross-checking x86 output from 64-bit Office.
+Generates raw x64 or x86 machine-code bytes for a method/procedure **without** patching any live VTable or stub. Handy for inspecting emitted machine code or cross-checking x86/x64 output from either host architecture.
 
 ---
 
