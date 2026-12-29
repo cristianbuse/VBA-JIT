@@ -30,7 +30,7 @@ Public Function CompileProject( _
     Optional ByVal includeClasses As Boolean = True, _
     Optional ByVal lazy As Boolean = True) As Long
 ```
-Compiles (or lazily arms) all eligible modules and classes in the VBA project.
+Compiles (or lazily arms) all eligible modules and classes in the VBA project. Each VBA project maintains its own isolated JIT arena, and Office document modules (`ThisWorkbook`, individual sheets, `ThisDocument`, etc.) are compiled and cached independently by name.
 
 | Parameter | Default | Description |
 | :--- | :--- | :--- |
@@ -39,7 +39,7 @@ Compiles (or lazily arms) all eligible modules and classes in the VBA project.
 | `excludeModulesCsv` | `""` | Comma-separated list of module or class names to skip (case-insensitive), e.g. `"LegacyMod,DebugHelper"`. `LibNativeJIT` always skips itself automatically. |
 | `includeDocuments` | `True` | Include Office document modules (`ThisWorkbook`, worksheet modules, `ThisDocument`, etc.). |
 | `includeClasses` | `True` | Include `.cls` class modules and UserForms. |
-| `lazy` | `True` | On **x64**, `True` arms procedures in milliseconds and compiles each procedure on its first call; set `False` to compile eagerly upfront. On **x32**, `CompileProject` always compiles eagerly upfront regardless of this flag. |
+| `lazy` | `True` | When `True`, arms procedures in milliseconds (~50–100 ms even on 85k-LOC workbooks) and compiles each procedure on its first call on **both x64 and x32**; set `False` to compile all eligible procedures eagerly upfront. |
 
 **Returns:** Total number of procedures compiled (or armed when `lazy:=True`).
 
@@ -67,7 +67,8 @@ Public Function AuditProject( _
     Optional ByVal contextObject As Object = Nothing, _
     Optional ByVal includeClasses As Boolean = True, _
     Optional ByVal includeDocuments As Boolean = False, _
-    Optional ByVal forceCompileLazy As Boolean = False) As String
+    Optional ByVal forceCompileLazy As Boolean = False, _
+    Optional ByVal includeAddresses As Boolean = False) As String
 ```
 Returns a human-readable diagnostic report listing compiled procedures, fallback reasons, and native hit counts across the project.
 
@@ -76,7 +77,8 @@ Returns a human-readable diagnostic report listing compiled procedures, fallback
 | `contextObject` | `Nothing` | Optional target project object. |
 | `includeClasses` | `True` | Include class modules in the report. |
 | `includeDocuments` | `False` | Include document modules (`ThisWorkbook`, sheets, `ThisDocument`, etc.). |
-| `forceCompileLazy` | `False` | If `True`, forces any still-armed lazy procedures to compile immediately so you can see their compile status or fallback reason. |
+| `forceCompileLazy` | `False` | If `True`, forces any still-armed lazy procedures to compile immediately (preserving the project's `uncheckedMath` setting) so you can see their compile status or fallback reason. |
+| `includeAddresses` | `False` | If `True`, appends `ADDR|<Mod.Proc>|<startHex>|<endHex>|<vbeGateHex>` lines for native crash-symbol resolution. |
 
 ```vb
 Debug.Print LibNativeJIT.AuditProject(forceCompileLazy:=True)
@@ -238,7 +240,11 @@ Returns `True` if the named `.bas` module (or specific `procName`) is currently 
 
 ## Reset-Safe Native Callbacks
 
-Create native function pointers suitable for Win32 APIs (such as `EnumWindows`, `SetTimer`, `qsort`, or subclassing) that safely return `defaultReturnOnReset` instead of crashing the Office host if the VBA project resets (`End` button).
+Create native function pointers suitable for Win32 APIs (such as `EnumWindows`, `SetTimer`, `qsort`, or subclassing) with built-in host protection:
+
+- **VBE Reset/End safety:** checks `EbMode` on entry and returns `defaultReturnOnReset` instead of crashing the Office host after the VBA project resets.
+- **Cross-thread refusal guard:** compares the calling thread ID directly from the TEB (`gs:[0x48]` on x64, `fs:[0x24]` on x86) against the VBA STA thread ID; calls arriving from background worker threads immediately return `defaultReturnOnReset` without entering VBA/JIT code.
+- **Paired W^X pages & dynamic growth:** allocates paired 4 KB immutable `PAGE_EXECUTE_READ` entry-stub pages and 4 KB `PAGE_READWRITE` control-block data pages (growing dynamically across pages with zero per-callback `VirtualProtect` churn), holding a COM reference on every bound class instance until `FreeCallback` is called.
 
 ### `CreateCallback`
 ```vb
@@ -309,7 +315,7 @@ Public Function DisassembleModuleIR( _
     Optional ByVal procName As String = "", _
     Optional ByVal contextObject As Object = Nothing) As String
 ```
-Returns a readable listing of the decoded intermediate representation (IR) for a class or `.bas` module (or a single method/procedure when specified).
+Returns a readable listing of the decoded intermediate representation (IR) for a class or `.bas` module (or a single method/procedure when specified). Works even if the module has not been compiled yet.
 
 ---
 
@@ -329,7 +335,7 @@ Public Function CompileModulePreviewBytes( _
     Optional ByVal uncheckedMath As Boolean = False, _
     Optional ByVal contextObject As Object = Nothing) As Byte()
 ```
-Generates raw x64 or x86 machine-code bytes for a method/procedure **without** patching any live VTable or stub. Handy for inspecting emitted machine code or cross-checking x86/x64 output from either host architecture.
+Generates raw x64 or x86 machine-code bytes for a method/procedure **without** patching any live VTable or stub (and works even on modules that have not been compiled yet). Handy for inspecting emitted machine code or cross-checking x86/x64 output from either host architecture.
 
 ---
 
@@ -338,7 +344,7 @@ Generates raw x64 or x86 machine-code bytes for a method/procedure **without** p
 Public Function Version() As String
 Public Property Get LastCompileError() As String
 ```
-- `Version()` returns the `LibNativeJIT` version string.
+- `Version()` returns the `LibNativeJIT` version string (e.g. `"LibNativeJIT 2.0 (2026-12-28)"`).
 - `LastCompileError` returns the most recent compile error or fallback diagnostic message (empty string if none).
 
 ---

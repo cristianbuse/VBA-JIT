@@ -15,8 +15,8 @@ A single-module, pure-VBA runtime JIT compiler ([`src/LibNativeJIT.bas`](src/Lib
 
 | Host | Status |
 | :--- | :--- |
-| **Windows 64-bit Office (x64)** | **Supported & tested** (Excel, Word & PowerPoint x64 live-verified: `730/730` Excel assertions, zero-leak 5-cycle VBE Reset & `F8` Step-Into safety, live Word/PowerPoint host-OM + multi-suite parity & zero-leak Reset checks, and large production workbook parity across 29 sheets / `666,316` non-empty cells bit-for-bit exact) |
-| **Windows 32-bit Office (x86 / x32)** | **Supported & tested** (Excel, Word & PowerPoint x32 live-verified: `701/701` Excel assertions, zero-leak VBE Reset & `F8` Step-Into safety, live Word/PowerPoint host smoke pass, and 85k-line production workbook parity at `98.17%` compile coverage) |
+| **Windows 64-bit Office (x64)** | **Supported & tested** (Excel, Word & PowerPoint x64 live-verified across all 8 suites in both **Lazy** and **Eager** modes with Waves 1–5 compiler optimizations active: sub-50 ms cold `CompileProject` lazy arming on a 15 MB / 85k-LOC workbook (`31–47 ms` vs `9.5–9.7 s` eager), `759/759` core Excel assertions + W^X/`__chkstk`/Reset/`F8`/Break-Mode audits + `10/10` cross-arch previews, `487` passing regression tests (`0` failures) including `39/39` crash-isolation, `36/36` `OANOCACHE=1` + `HeapWalk` zero-leak checks & `40/40` class-startup VTable checks, `59,095`-case operator/type/conversion matrix (`0` ULP diffs), `182`-case call-ABI matrix across Eager & Lazy (`0` diffs, `ABI_SENTINEL=OK:True` confirming `XMM12..XMM15` + `UNWIND_INFO`), `300`-proc adversarial fuzzer across Eager & Lazy (`0` diffs / `0` ref leaks), live Word/PowerPoint host smoke pass, and full production workbook parity across `30` sheets / `3,715,349` cells (`0` diffs, `41.2–43.2M` native hits) + all `57` ribbon controls in Baseline, Lazy & Eager (`0` failures, `56.9–57.3M` native hits)) |
+| **Windows 32-bit Office (x86 / x32)** | **Supported & tested** (Excel, Word & PowerPoint x32 live-verified across all 8 suites in both **Lazy** and **Eager** modes with Waves 1–5 compiler optimizations active: sub-100 ms cold / 3–4 ms warm `CompileProject` lazy arming on a 15 MB / 85k-LOC workbook (`55–102 ms` vs `22–24 s` eager), `741/741` core Excel assertions + W^X/`__chkstk`/Reset/`F8`/Break-Mode audits + `10/10` cross-arch `archX64` codegen previews, `467` passing regression tests (`0` failures, `2` fixed) including `39/39` crash-isolation, `36/36` `SetOaNoCache` + `HeapWalk` zero-leak checks & `40/40` class-startup VTable checks, `50,827`-case operator matrix (`0` diffs / `0` ULP), `178`-case call-ABI matrix across Eager & Lazy (`0` diffs), `100`-proc adversarial fuzzer across Eager & Lazy (`0` diffs / `0` ref leaks), live Word/PowerPoint host smoke pass, and full production workbook parity across `30` sheets / `3,715,349` cells (`0` diffs, `43.8M` native hits) + all `57` ribbon controls in Baseline, Lazy & Eager (`0` failures, `58.6M` native hits)) |
 | **macOS (`#If Mac`)** | Not supported — all API calls safely no-op and fall back to standard VBA. |
 
 ---
@@ -26,10 +26,10 @@ A single-module, pure-VBA runtime JIT compiler ([`src/LibNativeJIT.bas`](src/Lib
 1. Download [`src/LibNativeJIT.bas`](src/LibNativeJIT.bas) and import it into your VBA project (**File -> Import File...** in the VBA Editor).
 2. Compile your whole project — or just the hot modules/classes you care about:
 
-### Compile the Entire Project (Lazy by Default on x64, Eager on x32)
+### Compile the Entire Project (Lazy by Default on Both x64 and x32)
 ```vb
-' On x64, arms the project in milliseconds and compiles each procedure on first call
-' (on x32, compiles all eligible procedures eagerly upfront):
+' Arms the project in milliseconds (~50-100 ms even on 85k-LOC workbooks)
+' and compiles each procedure on its first call (both x64 and x32):
 LibNativeJIT.CompileProject
 
 ' Restore everything back to standard VBA at any time:
@@ -71,8 +71,21 @@ For full details on all 29 public methods & properties, `JITClassReport`, native
 
 `LibNativeJIT` removes the VBE7 P-Code interpreter overhead and auto-vectorizes hot numeric loops (using SSE2, AVX, AVX2, and FMA3 when available on your CPU).
 
-- **Biggest speedups (5x – 200x+):** tight math/simulation loops, typed 1D/2D/3D array and matrix operations, sorting, hashing, string/CSV parsing, UDT processing, and repeated Win32 `Declare` API calls.
-- **Modest speedups (~15% – 25%):** workloads where most wall-clock time is spent outside VBA bytecode — e.g., Excel's native worksheet recalculation engine, frequent COM calls (`Range`, `Worksheet`), or heavy `Variant`/`String` allocation churn.
+- **Biggest speedups (5x – 200x+):** tight math/simulation loops (with 256-bit AVX general expression-tree auto-vectorization for `Double()` and `Single()` loops, 16-slot register promotion, 2-deep register stack, Granlund-Montgomery constant `\`/`Mod`, and self tail-recursion-to-loop elimination), typed 1D/2D/3D array, stencil `a(i +/- c)`, and hoisted 2D `Range.Value2` Variant-grid loops (with hoisted array descriptors and bounds-check elimination), dense integer `Select Case` jump tables, sorting, hashing, string/CSV parsing, UDT processing, and repeated Win32 `Declare` API calls.
+- **Accelerated `Variant`, `String`, `Collection`, and `Dictionary` paths:** inline `{Integer, Long, Double}` Variant arithmetic/bitwise/comparisons, single-bitmask `VariantClear`/`VariantCopy`, inline 0-DLL-call `VarDefaultGet`, in-place `SysReAllocStringLen` string append & multi-part concat, 64B stack-allocated short `BSTR`s (`Trim$`/`UCase$`/`LCase$` ASCII fast paths), 16B SSE2 `BSTR` equality and 8-wide SSE2 `InStr` (binary + zero-alloc ASCII `vbTextCompare`), polymorphic `(pVTable, dispid)` late-bound inline caches, and direct `VBA.Collection` & `Scripting.Dictionary` VTable fast paths.
+- **Modest speedups (~15% – 25%):** workloads dominated outside VBA bytecode — e.g., Excel's native worksheet recalculation engine or heavy external COM object-model chatter (`Range`, `Worksheet`).
+
+---
+
+## Compiler Architecture & Optimization Highlights
+
+`LibNativeJIT` is a full single-module P-Code-to-native optimizing JIT targeting both **x64** and **x86** with shared IR analysis and architecture-specific code generation:
+
+- **Sub-100 ms Lazy On-Demand Compilation (x64 & x32):** Native W^X arming and dispatch kernels arm entire projects in milliseconds (`~31–47 ms` on x64 and `~55–102 ms` on x32 for an 85k-LOC / 163-component workbook; `~3–4 ms` warm) and compile each procedure on its first call, with live `ModuleCtx` global-table dereferencing across VBE7 reallocations and full optimization parity (cross-module leaf inlining and `ByRef` hoisting) in lazy mode.
+- **256-Bit AVX / AVX2 / FMA3 Auto-Vectorization:** General expression-tree loop auto-vectorizer covering arbitrary `Double()` (4-wide, both **0-ULP Checked** and Unchecked) and `Single()` (8-wide) array loops, plus specialized AVX2 16-wide `Byte()` sums, SSE2 `Long()` reductions, hardware FMA3 `vfmadd231pd`/`vfmadd231ps` dot products, and automatic `VZEROUPPER` transitions.
+- **Register Allocation, Stack & Strength Reduction:** 16-slot register promotion (`XMM12..XMM15` on x64 with full SEH `UNWIND_INFO`), promoted scalar return slots / `ByVal` parameters / `Me`, 2-deep volatile register evaluation stack (`NOS`), compile-time `Long` constant folding, Granlund-Montgomery signed constant `\` & `Mod` (eliminating `idiv`), immediate `Long` ALU & `cmp`+`jcc` / bit-test `(x And mask) = 0` branch fusion, exact IEEE power-of-2 float division to reciprocal multiplication, deferred floating-point infinity checks, self tail-recursion-to-loop elimination (TCO) for `.bas` and `.cls`, RIP-relative / arena FP constant pools, and `O(log N)` IR lookup / `O(N)` loop-depth analysis.
+- **Array, Variant, String & COM Fast Paths:** Hoisted `SAFEARRAY` descriptors and bounds-check elimination (BCE) for 1D/2D/3D, local-array, stencil `a(i +/- c)`, and 2D `Range.Value2` Variant-grid (`0x200C`/`0x600C`) loops with out-of-line cold error stubs; inline `{Integer, Long, Double}` Variant arithmetic/bitwise/comparisons, single-bitmask `VariantClear`/`VariantCopy`, and 0-DLL-call `VarDefaultGet`; in-place `SysReAllocStringLen` append & multi-part concat, 64B stack-allocated short `BSTR`s (`Left$`/`Right$`/`Mid$`/`Chr$`/`CStr`/`Trim$`/`UCase$`/`LCase$` with ASCII fast paths), 16B SSE2 `BSTR` equality, and 8-wide SSE2 `InStr` (binary + zero-alloc ASCII `vbTextCompare`); polymorphic `(pVTable, dispid)` late-bound inline caches, direct `VBA.Collection` & `Scripting.Dictionary` VTable fast paths, and O(1) bounds-checked jump tables for dense integer `Select Case` blocks.
+- **Fail-Safe Verification & Host Protection:** Pre-publish CFG & codegen invariant validator (balanced eval stack, in-bounds jumps/fixups, verified managed-slot init/cleanup — safely falling back any failing procedure to plain VBA), strict W^X (`PAGE_EXECUTE_READ`) code pages, paired immutable-code / mutable-data callback pages, TEB thread-ID cross-thread callback refusal guard, per-frame `__chkstk` stack-overflow probes (`Err 28`), and `EbMode=2` Break-Mode / Debug safety across eager and lazy frames.
 
 ---
 
@@ -80,47 +93,54 @@ For full details on all 29 public methods & properties, `JITClassReport`, native
 
 | Workload | Standard VBA | `LibNativeJIT` | Speedup |
 | :--- | ---: | ---: | ---: |
-| Win32 `Declare` loop (`500,000` `MulDiv` calls) | `364.2 ms` | `1.48 ms` | **246x** |
-| 1D `Byte()` sum (`200,000` bytes, AVX2) | `1.46 ms` | `0.008 ms` | **192x** |
-| 1D `Double()` dot product (`200,000` elems, AVX+FMA3) | `3.78 ms` | `0.085 ms` | **44x** |
-| UTF-16 CSV lexer (`80,422` chars, fused `AscW(Mid$)`) | `7.41 ms` | `0.25 ms` | **30x** |
-| 2D matrix multiply (`100 x 100` `Double`, checked) | `26.24 ms` | `0.93 ms` | **28x** |
-| Mandelbrot `200 x 200 x 150` (unchecked / checked) | `88.63 ms` | `4.33 / 6.11 ms` | **20.5x / 14.5x** |
-| Direct `.cls -> .bas` calls (`500,000` calls, inlined) | `20.51 ms` | `1.71 ms` | **12x** |
-| Vector hypotenuse (`100,000` `Double`, inline SSE2 `Sqr`) | `6.26 ms` | `0.66 ms` | **9.5x** |
-| Excel `Range.Value2` 2D grid (`20,000` mixed cells) | `3.14 ms` | `0.39 ms` | **8.0x** |
-| ShellSort (`40,000` `Double`s in-place) | `53.88 ms` | `7.45 ms` | **7.2x** |
-| Recursive QuickSort (`50,000` `Double`s) | `27.54 ms` | `5.22 ms` | **5.3x** |
+| Win32 `Declare` loop (`500,000` `MulDiv` calls) | `360.99 ms` | `1.441 ms` | **250.5x** |
+| 1D `Byte()` sum (`200,000` bytes, AVX2) | `1.497 ms` | `0.009 ms` | **166.4x** |
+| 2D matrix row-dot (`48 x 48` `Double`, SIMD) | `2.374 ms` | `0.042 ms` | **56.1x** |
+| `.bas` 1D `Double()` dot product (`200,000` elems, AVX+FMA3) | `4.17 ms` | `0.082 ms` | **50.9x** |
+| 1D `Double()` dot product (`200,000` elems, AVX+FMA3) | `3.32 ms` | `0.067 ms` | **49.2x** |
+| 1D `Single()` dot product (`100,000` elems, 8-wide AVX) | `1.639 ms` | `0.034 ms` | **48.2x** |
+| Cross-module leaf inline (`200,000` calls) | `39.29 ms` | `0.901 ms` | **43.6x** |
+| Vector hypotenuse (`100,000` `Double`, 0-ULP Checked AVX) | `6.72 ms` | `0.164 ms` | **41.0x** |
+| UTF-16 CSV lexer (`80,422` chars, fused `AscW(Mid$)`) | `7.49 ms` | `0.236 ms` | **31.8x** |
+| 2D matrix multiply (`100 x 100` `Double`, checked) | `25.75 ms` | `0.863 ms` | **29.8x** |
+| Mandelbrot `200 x 200 x 150` (checked / unchecked) | `81.22 ms` | `4.18 / 4.19 ms` | **19.5x / 19.4x** |
+| Direct `.cls -> .bas` calls (`500,000` calls, inlined) | `19.87 ms` | `1.596 ms` | **12.4x** |
+| Collatz `1..100,000` (`Long` branching loop) | `236.52 ms` | `21.55 ms` | **11.0x** |
+| UDT particle physics (`50,000` UDTs, Friend JIT) | `4.91 ms` | `0.473 ms` | **10.4x** |
+| ShellSort (`40,000` `Double`s in-place) | `50.41 ms` | `7.489 ms` | **6.7x** |
+| Excel `Range.Value2` 2D grid (`20,000` mixed cells) | `2.51 ms` | `0.429 ms` | **5.9x** |
+| Recursive QuickSort (`50,000` `Double`s) | `26.95 ms` | `4.712 ms` | **5.7x** |
 
 ## Benchmark Highlights (32-Bit Excel on Windows x86)
 
 | Workload | Standard VBA | `LibNativeJIT` | Speedup |
 | :--- | ---: | ---: | ---: |
-| 1D `Double()` dot product (`200,000` elems, 4-wide SIMD) | `2.45 ms` | `0.052 ms` | **47.0x** |
-| UTF-16 CSV lexer (`80,422` chars, fused `AscW(Mid$)`) | `13.00 ms` | `0.305 ms` | **42.6x** |
-| `.bas` 1D `Double()` dot product (`200,000` elems, SIMD) | `2.28 ms` | `0.059 ms` | **39.0x** |
-| Direct `.cls -> .bas` calls (`500,000` calls, inlined) | `25.32 ms` | `0.845 ms` | **29.9x** |
-| 2D matrix multiply (`100 x 100` `Double`, checked) | `24.00 ms` | `1.102 ms` | **21.8x** |
-| Vector hypotenuse (`100,000` `Double`, inline SSE2 `Sqr`) | `17.85 ms` | `1.382 ms` | **12.9x** |
-| Mandelbrot `200 x 200 x 150` (unchecked / checked) | `93.86 ms` | `8.13 / 9.15 ms` | **11.5x / 10.3x** |
-| UDT particle physics (`50,000` UDTs, Friend JIT) | `6.40 ms` | `0.736 ms` | **8.7x** |
-| Collatz `1..100,000` (`Long` branching loop) | `286.71 ms` | `33.27 ms` | **8.6x** |
-| Excel `Range.Value2` 2D grid (`20,000` mixed cells) | `5.04 ms` | `0.797 ms` | **6.3x** |
-| ShellSort (`40,000` `Double`s in-place) | `48.39 ms` | `8.94 ms` | **5.4x** |
-| Recursive QuickSort (`50,000` `Double`s) | `28.70 ms` | `5.68 ms` | **5.1x** |
-| Win32 `Declare` loop (`500,000` `MulDiv` calls) | `11.07 ms` | `2.95 ms` | **3.8x** |
+| Vector hypotenuse (`100,000` `Double`, 0-ULP Checked AVX) | `17.41 ms` | `0.232 ms` | **75.1x** |
+| `.bas` 1D `Double()` dot product (`200,000` elems, SIMD) | `2.89 ms` | `0.051 ms` | **56.5x** |
+| UTF-16 CSV lexer (`80,422` chars, fused `AscW(Mid$)`) | `13.53 ms` | `0.296 ms` | **45.7x** |
+| 1D `Double()` dot product (`200,000` elems, 4-wide SIMD) | `2.57 ms` | `0.058 ms` | **44.3x** |
+| Direct `.cls -> .bas` calls (`500,000` calls, inlined) | `28.71 ms` | `0.998 ms` | **28.8x** |
+| 2D matrix multiply (`100 x 100` `Double`, checked) | `27.56 ms` | `1.182 ms` | **23.3x** |
+| Mandelbrot `200 x 200 x 150` (unchecked / checked) | `77.96 ms` | `7.31 / 8.34 ms` | **10.7x / 9.3x** |
+| Collatz `1..100,000` (`Long` branching loop) | `293.28 ms` | `35.12 ms` | **8.4x** |
+| Excel `Range.Value2` 2D grid (`20,000` mixed cells) | `4.83 ms` | `0.637 ms` | **7.6x** |
+| ShellSort (`40,000` `Double`s in-place) | `57.76 ms` | `9.88 ms` | **5.8x** |
+| Recursive QuickSort (`50,000` `Double`s) | `29.63 ms` | `5.49 ms` | **5.4x** |
+| UDT particle physics (`50,000` UDTs, Friend JIT) | `6.45 ms` | `1.30 ms` | **5.0x** |
+| Win32 `Declare` loop (`500,000` `MulDiv` calls) | `10.54 ms` | `2.89 ms` | **3.6x** |
 
 ---
 
 ## Supported VBA Features
 
 - **Data types:** `Byte`, `Integer`, `Long`, `LongLong`, `Single`, `Double`, `Currency`, `Date`, `Boolean`, `String`, `Variant`, `Object`, `Collection`, User-Defined Types (UDTs), `Enum`s, and 1D/2D/3D static & dynamic arrays (`ReDim`, `ReDim Preserve`, `Erase`, `LBound`, `UBound`).
-- **Language & OOP:** `For`/`Next`, `For Each`, `Do`/`Loop`, `While`/`Wend`, `Select Case`, `GoTo`, `With`, `On Error Resume Next` / `On Error GoTo`, `Err.Raise`, `Public`/`Private`/`Friend` procedures, `Property Get`/`Let`/`Set`, `Optional`, `ParamArray`, recursion, `Class_Initialize`, and `Class_Terminate`.
-- **Intrinsics & interop:** String, math, date/time, financial, and classic File I/O intrinsics, COM/Office object calls (Excel, Word, PowerPoint, etc. — early- and late-bound), Win32 `Declare` calls (including ANSI string/UDT marshaling and `Err.LastDllError`), `VarPtr`/`StrPtr`/`ObjPtr`/`AddressOf`, and VBE-reset-safe native callbacks.
-- **Debugging & safety:** Full VBA overflow/bounds/division-by-zero checks in default mode, `F8` Step-Into safety, automatic restoration on VBE **End / Reset**, and strict W^X (`PAGE_EXECUTE_READ`) code memory.
+- **Language & OOP:** `For`/`Next`, `For Each`, `Do`/`Loop`, `While`/`Wend`, `Select Case` (including O(1) bounds-checked jump tables for dense integer cases), `GoTo`, `With`, `On Error Resume Next` / `On Error GoTo`, `Err.Raise`, `Public`/`Private`/`Friend` procedures, `Property Get`/`Let`/`Set`, `Optional`, `ParamArray`, recursion, and `Class_Terminate`.
+- **Intrinsics & interop:** String, math, date/time, financial, and classic File I/O intrinsics, COM/Office object calls (Excel, Word, PowerPoint, etc. — early- and late-bound with polymorphic `(pVTable, dispid)` inline caches, plus direct `VBA.Collection` & `Scripting.Dictionary` VTable dispatch), Win32 `Declare` calls (including ANSI string/UDT marshaling and `Err.LastDllError`), `VarPtr`/`StrPtr`/`ObjPtr`/`AddressOf`, and reset- & thread-safe native callbacks.
+- **Debugging & safety:** Full VBA overflow/bounds/division-by-zero checks and per-frame `__chkstk` stack-overflow probes in default mode, pre-publish CFG & codegen invariant validation, per-project isolated arenas, `F8` Step-Into & Break-Mode (`EbMode=2`) safety, automatic restoration on VBE **End / Reset**, strict W^X (`PAGE_EXECUTE_READ`) code memory, paired immutable-code / mutable-data callback pages, and TEB thread-ID cross-thread callback refusal guards.
 
 ### Intentional Fallbacks (Stay on Standard VBA)
 - Procedures containing an active `F9` debugger breakpoint or `Stop` statement (so debugging works normally).
+- `Class_Initialize` constructors and `RaiseEvent` handlers with `ByRef` parameters (kept on VBE7 for exact COM construction/event semantics).
 - Simple `Public` class field accessors (already native inside VBE7).
 - Floating-point (`Single`/`Double`) methods on pre-SSE2 32-bit CPUs.
 
@@ -136,4 +156,5 @@ For full details on all 29 public methods & properties, `JITClassReport`, native
 
 - Developed with **Gemini Carbon & Neon** (Google Antigravity).
 - Zero-trust `.bas` `ITypeLib` / `IVBEComponent` discovery technique inspired by [Greedquest/vbInvoke](https://github.com/Greedquest/vbInvoke).
+- Variant/String fast paths, W^X paired callback page architecture, TEB thread-ID callback guard, and differential/heap-walk verification techniques inspired by [wqweto/VeryBasic](https://github.com/wqweto/VeryBasic).
 - Licensed under the [MIT License](LICENSE).
