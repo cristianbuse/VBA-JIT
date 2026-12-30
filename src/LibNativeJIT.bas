@@ -30027,7 +30027,11 @@ Private Function FormatMethodIR(ByRef m As JITMethodIR) As String
                         opnd = "L_" & Right$("000" & Hex$(.arg1), 4)
                     End If
                 Case irCopyByValVar
-                    opnd = "[arg+0x" & Hex$(.arg1) & "] -> [loc-0x" & Hex$(0 - .arg2) & "]"
+                    If .arg1 >= 0 Then
+                        opnd = "[arg+0x" & Hex$(.arg1) & "] -> [loc-0x" & Hex$(0 - .arg2) & "]"
+                    Else
+                        opnd = "[loc-0x" & Hex$(0 - .arg1) & "] -> [loc-0x" & Hex$(0 - .arg2) & "]"
+                    End If
                 Case irPushByValVar
                     opnd = "[loc-0x" & Hex$(0 - .arg1) & "]"
                 Case irForInit, irForStepInit, irNext, irNextStep
@@ -46826,9 +46830,13 @@ Private Function EmitCopyByValVarOp(ByVal srcParamVbeOff As Long, ByVal dstLocVb
     EmitFreeLocalVarSlot dstLocVbeOff
 
     If m_isX64 Then
-        EmitB2 &H48, &H8B: EmitModRmBp 2, srcDisp               ' mov rdx, [rbp + srcDisp] (pSrcVar)
-        EmitB3 &H48, &H85, &HD2
-        EmitJccFixup &H84, fkErrInvalidCall
+        If srcParamVbeOff >= 0 Then
+            EmitB2 &H48, &H8B: EmitModRmBp 2, srcDisp           ' mov rdx, [rbp + srcDisp] (Win64 param VARIANT*)
+            EmitB3 &H48, &H85, &HD2
+            EmitJccFixup &H84, fkErrInvalidCall
+        Else
+            EmitB2 &H48, &H8D: EmitModRmBp 2, srcDisp           ' lea rdx, [rbp + srcDisp] (inline 24B local Variant)
+        End If
         EmitB2 &H48, &H8D: EmitModRmBp 1, dstDisp               ' lea rcx, [rbp + dstDisp] (pDstLocal)
     Else
         EmitB1 &H8D: EmitModRmBp 2, srcDisp                     ' lea edx, [ebp + srcDisp] (inline 16B Variant on Win32 stack)
