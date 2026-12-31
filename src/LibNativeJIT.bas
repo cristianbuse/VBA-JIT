@@ -3566,6 +3566,15 @@ Private Function CompiledBasCallsVba(ByVal pRTMI As LongPtr) As Boolean
     #End If
 End Function
 
+Private Function CompiledBasIsVoidSub(ByVal pRTMI As LongPtr) As Boolean
+    #If Mac = 0 Then
+        Dim i As Long, s As Long
+        If RtmiMapFind(pRTMI, True, i, s) Then
+            If m_cache(i).slots(s).hasRetType Then CompiledBasIsVoidSub = (m_cache(i).slots(s).retType = tyVoid)
+        End If
+    #End If
+End Function
+
 Private Function LookupCompiledBasLeafIR(ByVal pRTMI As LongPtr, ByRef outLeaf As JITMethodIR) As Boolean
     #If Mac = 0 Then
         Dim i As Long, s As Long
@@ -5662,7 +5671,8 @@ Private Function CompileSingleLazyBasProc(ByVal lazyProcId As Long) As LongPtr
             methods(0).hitCounterPtr = pHitBas
             slot.hitCounterPtr = pHitBas
 
-            ArenaBeginBatch: inArenaB = True
+            ArenaBeginBatch
+            inArenaB = True
             Dim okBas As Boolean
             okBas = CompileMethodIR(methods(0), codeBytes, cbCode, prologBytes, frameBytes, _
                                     unchk, archAuto, True, gateOff, gateFrameBytes, True)
@@ -5674,13 +5684,16 @@ Private Function CompileSingleLazyBasProc(ByVal lazyProcId As Long) As LongPtr
                                           prologBytes, frameBytes, gateFrameBytes, _
                                           pFakeEx, unwindBuf, cbUnwind)
             End If
-            ArenaEndBatch: inArenaB = False
+            ArenaEndBatch
+            inArenaB = False
 
             If pNat <> 0 And pFakeEx <> 0 Then
                 Dim offExB As Long: offExB = GetRtmiExHdrOffset()
-                VTableBeginBatch: inVtB = True
+                VTableBeginBatch
+                inVtB = True
                 Dim patchedB As Boolean: patchedB = PatchVTableSlot(methods(0).pRTMI, offExB, pFakeEx, methods(0).pExHdr)
-                VTableEndBatch: inVtB = False
+                VTableEndBatch
+                inVtB = False
                 If patchedB Then
                     slot.isCompiled = True
                     slot.callsVba = methods(0).callsVba
@@ -5906,7 +5919,8 @@ Private Function CompileSingleLazyClassSlot(ByVal lazySlotId As Long, ByVal want
             methods(0).hitCounterPtr = pHitCls
             slot.hitCounterPtr = pHitCls
 
-            ArenaBeginBatch: inArenaC = True
+            ArenaBeginBatch
+            inArenaC = True
             Dim okCls As Boolean
             okCls = CompileMethodIR(methods(0), codeBytes, cbCode, prologBytes, frameBytes, _
                                     unchk, archAuto, True, gateOff, gateFrameBytes, True)
@@ -5918,11 +5932,13 @@ Private Function CompileSingleLazyClassSlot(ByVal lazySlotId As Long, ByVal want
                                              prologBytes, frameBytes, gateFrameBytes, _
                                              pFakeExHdr, unwindBuf, cbUnwind)
             End If
-            ArenaEndBatch: inArenaC = False
+            ArenaEndBatch
+            inArenaC = False
 
             If pNative <> 0 Then
                 Dim offExC As Long: offExC = GetRtmiExHdrOffset()
-                VTableBeginBatch: inVtC = True
+                VTableBeginBatch
+                inVtC = True
                 Dim patchedC As Boolean: patchedC = PatchVTableSlot(pVt, oVft, pNative, methods(0).pOrigStub)
                 If patchedC Then
                     Dim isLc As Boolean
@@ -5942,7 +5958,8 @@ Private Function CompileSingleLazyClassSlot(ByVal lazySlotId As Long, ByVal want
                         End If
                     End If
                 End If
-                VTableEndBatch: inVtC = False
+                VTableEndBatch
+                inVtC = False
                 If patchedC Then
                     slot.isCompiled = True
                     slot.callsVba = methods(0).callsVba
@@ -6140,6 +6157,7 @@ Private Sub ResolvePendingLazyBasCalls(ByRef methods() As JITMethodIR, _
                             methods(i).insts(k).srcType = tyVoid
                             methods(i).insts(k).targetAddr = pCompiled
                             If CompiledBasCallsVba(pCalleeRtmi) Then methods(i).callsVba = True
+                            If CompiledBasIsVoidSub(pCalleeRtmi) Then methods(i).insts(k).valBits64Hi = 1
                         Else
                             Dim pUncompStub As LongPtr
                             pUncompStub = ResolveNativeStubForBasRtmi(pCalleeRtmi, pDisp, pOwnerTI)
@@ -6154,6 +6172,7 @@ Private Sub ResolvePendingLazyBasCalls(ByRef methods() As JITMethodIR, _
                                     methods(i).insts(k).srcType = tyVoid
                                     methods(i).insts(k).targetAddr = pCompiled
                                     If CompiledBasCallsVba(pCalleeRtmi) Then methods(i).callsVba = True
+                                    If CompiledBasIsVoidSub(pCalleeRtmi) Then methods(i).insts(k).valBits64Hi = 1
                                 Else
                                     methods(i).isEligible = False
                                     methods(i).fallbackReason = "Calls uncompiled .bas procedure (compile target module first)"
@@ -12951,11 +12970,11 @@ Private Function SelfHostWaveOf(ByVal procName As String) As Long
              "EmitVCallIndReg0", "EmitZeroPtrIndirect", "EmitCoerceIdxSlotToI4", "EmitShortOrHeapBstrFromRcxEdx", "EmitInstantiateIntoBpSlot"
             SelfHostWaveOf = 1
         Case "VerifyMethodIRCfg", "PrescanPromotedLocals", "FinalizePromotedSaveOffsets", "AddBadPromOff", _
-             "ResolveFixups", "ValidatePrePublishInvariants", "PrescanSACacheSlots", "PrescanShortForwardBranches", _
-             "ScanMethodIrQuickFlags", "InitArgOffsetMaps", "MethodHasLoop", "ComputeLoopDepths", _
+             "ResolveFixups", "ValidatePrePublishInvariants", "ValidateOwnedSlotInInitRange", "PrescanSACacheSlots", _
+             "PrescanShortForwardBranches", "ScanMethodIrQuickFlags", "InitArgOffsetMaps", "MethodHasLoop", "ComputeLoopDepths", _
              "NormalizeStatementMarkers", "ValidateAndMarkJumpTargets", "ReadFixedArraysFromExHdr", "PruneUnusedFixedArrays", _
              "AddUniqueSlot", "FuseErrObjectPatterns", "RemoveSlotsInRange", "HardOperandFlags", _
-             "PrevNonCleanupIr", "NextNonCleanupIr", "RemoveRecLocalsInRange"
+             "PrevNonCleanupIr", "NextNonCleanupIr", "RemoveRecLocalsInRange", "TryLowerVbeRtcIntrinsic"
             SelfHostWaveOf = 1
         ' Wave 1 (wv=2): Genuinely hot decode, finalize, optimizer & emit helpers (called thousands of times!)
         Case "RtEmitHex", "CanFuseCmpBranch", "CanFuseRhsAndBinOp", "CanFuseArrayRhsBinOp", _
@@ -12983,12 +13002,12 @@ Private Function SelfHostWaveOf(ByVal procName As String) As Long
              "ExtractRtmiFromStub", "TryBuildFriendMethodIR", _
              "ResolveMethodConstWStr", "ResolveMethodConstBstr", "ResolveMethodBasCalleeRtmi", "ResolveMethodTblEntryPtr", _
              "LookupCompiledBasRtmi", "DecodeDispIdNamedCommon", "DecodeLateNamedCommon", "DecodeReDimFields", _
-             "DecodeJumpTableCommon", "DecodeImpAdCallUdtCommon", "TryLowerVbeRtcIntrinsic", "ResolveNativeStubForBasRtmi"
+             "DecodeJumpTableCommon", "DecodeImpAdCallUdtCommon", "ResolveNativeStubForBasRtmi"
             SelfHostWaveOf = 2
         Case "LookupCompiledClassRtmi", "ProjSibMapLookup", "RtmiMapFind", "BasStubCacheLookup", "BasStubCachePut", _
              "SelfSlotCacheGet", "SelfSlotCachePut", "TiHrefCacheGet", "IidCacheGet", "IidHashMask", _
              "TiSlotCacheGet", "TiFidxGet", "ResolveNewDescPtr", "GuardSelfPatchingVbeStubClass", _
-             "TypeByteSize", "IsSmallRegUdt", "AddUniqueRecLocal", "CompiledBasCallsVba", "FindLazyBasModIdxByRtmi", _
+             "TypeByteSize", "IsSmallRegUdt", "AddUniqueRecLocal", "CompiledBasCallsVba", "CompiledBasIsVoidSub", "FindLazyBasModIdxByRtmi", _
              "ExtractComArgsFromVCallThunk", "TryInlineSiblingAndCrossLeafCalls", "TryInlineClassLeafCalls", _
              "TryHoistInvariantMeFields", "TryHoistInvariantByRefScalars", "IsEligibleLeafForInline"
             SelfHostWaveOf = 2
@@ -13001,7 +13020,7 @@ Private Function SelfHostWaveOf(ByVal procName As String) As Long
             SelfHostWaveOf = 2
         Case "EmitLoadLateArgAddr", "EmitFreeVarAtBpDisp", "EmitFreeLocalVarSlot", "EmitFreeBstrAtBpDisp", _
              "EmitFreeLocalBstrSlot", "EmitFreeLocalSASlot", "EmitDerefVarByRefVariantInRax", "EmitDerefVarByRefVariantInRdx", _
-             "EmitZeroInitVarHeaderAtDisp", "EmitPopAndClearLateArgsCount", "ValidateOwnedSlotInInitRange", _
+             "EmitZeroInitVarHeaderAtDisp", "EmitPopAndClearLateArgsCount", _
              "EmitAssignVariantPtrs", "EmitAssignObjAtSlotPtr", "EmitMoveVarScratchToDisp", "EmitLocalVarStoreOp", _
              "EmitByRefVarStoreOp", "EmitLocalObjStoreOp", "EmitStoreBstrAtSlotPtr", "EmitStoreBstrCopyAtSlotPtr", _
              "EmitBstrLocalStore", "EmitBstrByRefStore", "EmitCallMeRefCount", "EmitInitPhase8PrologueState"
@@ -13296,7 +13315,8 @@ Private Sub TrySelfHostCompilerHotPasses()
             ' ArenaEndBatch + stSeal seals the arena pages PAGE_EXECUTE_READ!
             Dim waveNat() As LongPtr: ReDim waveNat(sFirst To sLast)
             Dim waveFakeEx() As LongPtr: ReDim waveFakeEx(sFirst To sLast)
-            ArenaBeginBatch: shInArena = True
+            ArenaBeginBatch
+            shInArena = True
             For i = sFirst To sLast
                 If selfMethods(i).isEligible And (Not selfMethods(i).hasBreakpoint) Then
                     Dim sCode() As Byte, sCb As Long, sPro As Long, sFrm As Long
@@ -13378,7 +13398,8 @@ Private Sub TrySelfHostCompilerHotPasses()
                     End If
                 Next i
             Loop
-            ArenaEndBatch: shInArena = False
+            ArenaEndBatch
+            shInArena = False
 
             ' Permanently seal all arena blocks touched by this self-host wave as full so subsequent
             ' waves and user compilations NEVER flip an active self-hosted RX code page back to RW (DEP/W^X)!
@@ -13396,7 +13417,8 @@ Private Sub TrySelfHostCompilerHotPasses()
             ' Activate wave ONLY AFTER pages are sealed RX: update pSelfSlots and PatchVTableSlot
             ' (tracked in st.pPatches -> auto-restored on VBE Reset!).
             ' Keep the 8 pLeafPage Emit* leaves patched on pLeafPage for VBA callers; pSelfSlots serves native callers!
-            VTableBeginBatch: shInVt = True
+            VTableBeginBatch
+            shInVt = True
             For i = sFirst To sLast
                 If waveNat(i) <> 0 And waveFakeEx(i) <> 0 And selfMethods(i).pRTMI <> 0 And selfMethods(i).pExHdr <> 0 Then
                     pNatives(i) = waveNat(i)
@@ -13409,7 +13431,8 @@ Private Sub TrySelfHostCompilerHotPasses()
                     End If
                 End If
             Next i
-            VTableEndBatch: shInVt = False
+            VTableEndBatch
+            shInVt = False
 NextSelfWave:
         Next wave
 
@@ -28353,6 +28376,7 @@ Private Sub DecodeMethodToIR(ByRef m As JITMethodIR, _
         #End If
         If inst.op = irCallBasProc Then
             inst.valBits64Lo = -1
+            inst.valBits64Hi = 0
             Dim pCalleeRtmi As LongPtr: pCalleeRtmi = ResolveMethodBasCalleeRtmi(m, inst.arg1)
             If pCalleeRtmi = 0 Then
                 m.isEligible = False
@@ -28362,29 +28386,36 @@ Private Sub DecodeMethodToIR(ByRef m As JITMethodIR, _
                 ' Direct self-recursion: PC-relative CALL to offset 0!
                 inst.srcType = tyI2
                 inst.targetAddr = 0
+                If m.retType = tyVoid Then inst.valBits64Hi = 1
             Else
                 Dim pCompiledBas As LongPtr: pCompiledBas = LookupCompiledBasRtmi(pCalleeRtmi)
                 If pCompiledBas <> 0 Then
                     inst.srcType = tyVoid
                     inst.targetAddr = pCompiledBas
                     If CompiledBasCallsVba(pCalleeRtmi) Then m.callsVba = True
+                    If CompiledBasIsVoidSub(pCalleeRtmi) Then inst.valBits64Hi = 1
                 Else
                     Dim matchedSib As Long: matchedSib = -1
                     Dim sibSlotsPtr As LongPtr: sibSlotsPtr = pSiblingSlotsBase
+                    Dim sibRetTk As JITTypeKind: sibRetTk = tyUnsupported
                     If m_projSibMapCap > 0 Then
-                        matchedSib = ProjSibMapLookup(pCalleeRtmi)
+                        matchedSib = ProjSibMapLookup(pCalleeRtmi, sibRetTk)
                         If matchedSib >= 0 Then sibSlotsPtr = m_projSibSlotsBase
                     ElseIf siblingCount > 0 Then
                         Dim sb As Long
                         For sb = 0 To siblingCount - 1
                             If siblingRtmis(sb) = pCalleeRtmi Then
                                 matchedSib = sb
+                                If sb < m_curSibCount Then
+                                    If m_curSibRtmis(sb) = pCalleeRtmi Then sibRetTk = m_curSibRetTypes(sb)
+                                End If
                                 Exit For
                             End If
                         Next sb
                     End If
                     If matchedSib >= 0 Then
                         inst.valBits64Lo = matchedSib
+                        If sibRetTk = tyVoid Then inst.valBits64Hi = 1
                         If sibSlotsPtr <> 0 Then
                             inst.srcType = tyPtr
                             inst.targetAddr = UnsignedAdd(sibSlotsPtr, matchedSib * PTR_SIZE)
@@ -43273,8 +43304,11 @@ Private Function EmitCallBasProc(ByRef inst As JITIRInst) As Boolean
 
     If m_isX64 Then
         Dim k As Long, slot As Long
-        Dim basRetSlotDisp As Long: basRetSlotDisp = IIf(inst.dataType = tyVoid Or inst.dataType = tyVariant, m_varScratchDisp, m_scratchDisp2)
-        If True Then       ' also for a call without a result: the callee can be a function whose result is ignored (Fix 25)
+        Dim needBasRetSlot As Boolean: needBasRetSlot = (inst.dataType <> tyVoid) Or (inst.valBits64Hi = 0)
+        Dim basRetSlotDisp As Long
+        If needBasRetSlot Then
+            basRetSlotDisp = IIf(inst.dataType = tyVoid Or inst.dataType = tyVariant, m_varScratchDisp, m_scratchDisp2)
+            ' Also for a void call to a Function whose result is ignored (Fix 25): pass safe hidden ret slot
             EmitB2 &H48, &HC7: EmitModRmBp 0, basRetSlotDisp: EmitI32 0
             If basRetSlotDisp = m_varScratchDisp Then
                 EmitB2 &H48, &HC7: EmitModRmBp 0, basRetSlotDisp + 8: EmitI32 0
@@ -43296,7 +43330,7 @@ Private Function EmitCallBasProc(ByRef inst As JITIRInst) As Boolean
             slot = m_vsp - 1 - k
             EmitLoadCallArgRegX64 k, EvalSlotDisp(slot), m_vTypes(slot)
         Next k
-        If nArgs <= 3 Then
+        If needBasRetSlot And nArgs <= 3 Then
             Select Case nArgs
                 Case 0: EmitB2 &H48, &H8D: EmitModRmBp 1, basRetSlotDisp ' lea rcx, [rbp + basRetSlotDisp]
                 Case 1: EmitB2 &H48, &H8D: EmitModRmBp 2, basRetSlotDisp ' lea rdx, [rbp + basRetSlotDisp]
@@ -43315,8 +43349,10 @@ Private Function EmitCallBasProc(ByRef inst As JITIRInst) As Boolean
             EmitB2 &H48, &HB8: EmitPtr64 inst.targetAddr
             EmitB2 &HFF, &HD0
         End If
-        If basRetSlotDisp = m_varScratchDisp And inst.dataType = tyVoid Then
-            EmitB2 &H66, &HC7: EmitModRmBp 0, m_varScratchDisp: EmitI16 0
+        If needBasRetSlot And inst.dataType = tyVoid Then
+            If basRetSlotDisp = m_varScratchDisp Then
+                EmitB2 &H66, &HC7: EmitModRmBp 0, m_varScratchDisp: EmitI16 0
+            End If
         End If
     Else
         If inst.dataType <> tyVoid Then
