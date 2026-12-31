@@ -60,6 +60,11 @@ Private Type ByteAccessor
     sa As SAFEARRAY_1D
 End Type
 
+Private Type IntegerAccessor
+    arr() As Integer
+    sa As SAFEARRAY_1D
+End Type
+
 Private Type LongAccessor
     arr() As Long
     sa As SAFEARRAY_1D
@@ -1015,11 +1020,11 @@ Private m_pRtcChangeDir As LongPtr, m_oVftErrNumber As Long, m_oVftErrClear As L
 Private m_oVftErrPutNumber As Long, m_oVftErrGetSource As Long, m_oVftErrPutSource As Long, m_oVftErrGetDesc As Long
 Private m_oVftErrPutDesc As Long, m_offExHdrLineTbl As Long, m_opNewObj As Long, m_opStObjMoveRaw As Long
 Private m_opZeroRetObj As Long, m_opExitFuncObj As Long, m_pCanaryObjGetStub As LongPtr, m_pCanaryObjGetRtmi As LongPtr
-Private m_pCanaryObjGetExHdr As LongPtr, m_clsFactoryCount As Long
-Private m_clsFactoryModCtx(0 To 127) As LongPtr
-Private m_clsFactoryDescIdx(0 To 127) As Long
-Private m_clsFactorySession(0 To 127) As Long
-Private m_clsFactoryStub(0 To 127) As LongPtr
+Private m_pCanaryObjGetExHdr As LongPtr, m_clsFactoryCount As Long, m_clsFactoryCap As Long
+Private m_clsFactoryModCtx() As LongPtr
+Private m_clsFactoryDescIdx() As Long
+Private m_clsFactorySession() As Long
+Private m_clsFactoryStub() As LongPtr
 
 ' Phase 10: Host Globals, Everyday Intrinsics, Direct-DISPID/Named Calls, Managed UDTs, File I/O, ANSI Declare & RaiseEvent
 Private m_opHostGlobalPre As Long, m_opHostGlobalGet As Long, m_opDebugObj As Long, m_opDebugPrint As Long
@@ -1032,11 +1037,11 @@ Private m_opMidBStmtVar As Long, m_opReDim1D As Long, m_opReDimPres1D As Long, m
 Private m_opSaveLastDllErr As Long, m_opEraseUdtArr As Long, m_opAssignUdtArr1 As Long, m_opAssignUdtArr2 As Long
 Private m_opVarCmpPrefix As Long, m_oVftErrLastDll As Long, m_offErrLastDll As Long, m_pGetLastError As LongPtr
 Private m_pSetLastError As LongPtr, m_pZeroUdtBuf As LongPtr, m_pErrPrefixBstr As LongPtr, m_errPrefixSession As Long
-Private m_zeroUdtSession As Long, m_microStubCount As Long
-Private m_microStubModCtx(0 To 511) As LongPtr
-Private m_microStubKey(0 To 511) As String
-Private m_microStubSession(0 To 511) As Long
-Private m_microStubAddr(0 To 511) As LongPtr
+Private m_zeroUdtSession As Long, m_microStubCount As Long, m_microStubCap As Long
+Private m_microStubModCtx() As LongPtr
+Private m_microStubKey() As String
+Private m_microStubSession() As Long
+Private m_microStubAddr() As LongPtr
 Private m_offTiDesc As Long, m_offDescModCtx As Long, m_offTiDirectMod As Long, m_offModClsVtbl As Long
 Private m_offClsVtblBias As Long, m_offModTearTbl As Long, m_offTearIidPtr As Long, m_offTearDelta As Long
 Private m_offTearVtBase As Long, m_tearEntryStride As Long
@@ -1061,7 +1066,20 @@ Private m_retLocalOff4 As Long      ' Calibrated 4-byte return local offset (-8 
 Private m_hasSse2 As Boolean        ' True if CPU supports SSE2 XMM instructions (mandatory on Win64; probed on Win32)
 Private m_hasAvx As Boolean         ' True if CPU + OS XSAVE support 256-bit AVX YMM instructions
 Private m_hasAvx2 As Boolean        ' True if CPU + OS XSAVE support AVX2 instructions
-Private m_hasFma3 As Boolean        ' True if CPU + OS XSAVE support hardware FMA3 (CPUID eax=1, ECX bit 12)
+Private m_hasFma3 As Boolean        ' True if CPU + OS XSAVE support hardware FMA3 (CPUID eax=1, ECX bit 12 + XGETBV)
+Private m_cpuFeatures As Long       ' Unified CPUID+XGETBV feature bitmask (SSE4.1/4.2/POPCNT/AVX/FMA3/BMI1/BMI2/AVX2/AVX512/LZCNT)
+Private m_pCompareStringW As LongPtr ' kernel32!CompareStringW for zero-alloc vbTextCompare
+Private m_dllResolverSession As Long
+Private m_rtcHashKey(0 To 255) As LongPtr
+Private m_rtcHashOp(0 To 255) As Long
+Private m_rtcHashDt(0 To 255) As Long
+Private m_rtcHashA1(0 To 255) As Long
+Private m_rtcHashA2(0 To 255) As Long
+Private m_rtcHashTgt(0 To 255) As LongPtr
+Private m_rtcHashKind(0 To 255) As Byte
+Private m_rtcHashBuilt As Boolean
+Private m_vjmOffToIdx() As Long
+Private m_vjmOffCap As Long
 Private m_sse2OvrActive As Boolean  ' Optional test override to simulate pre-SSE2 Win32 CPUs
 Private m_sse2OvrValue As Boolean
 Private m_x86OvrActive As Boolean   ' Optional 32-bit export table override for cross-arch WOW64 execution
@@ -1558,6 +1576,9 @@ Private m_lazyProcFakeEx() As LongPtr
 Private m_lazyProcMod() As Long
 Private m_lazyProcLedgerIdx() As Long
 Private m_lazyProcCount As Long, m_allowLazyBasDefer As Boolean, m_lazyProcCap As Long
+Private m_lazyRtmiKeys() As LongPtr
+Private m_lazyRtmiVals() As Long
+Private m_lazyRtmiCap As Long, m_lazyRtmiBuiltFor As Long
 Private m_lazyCls() As LazyClsEntry
 Private m_lazyClsCount As Long, m_lazyClsCap As Long
 Private m_lazyClsSlotVt() As LongPtr
@@ -1698,11 +1719,27 @@ Private Property Let MemByte(ByVal memAddress As LongPtr, ByVal newValue As Byte
 End Property
 
 Private Property Get MemInt(ByVal memAddress As LongPtr) As Integer
-    MemCopy VarPtr(MemInt), memAddress, 2
+    Static ia As IntegerAccessor
+    With ia
+        If .sa.cDims = 0 Then InitAccessor VarPtr(ia), .sa, 2
+        .sa.pvData = memAddress
+        .sa.rgsabound0.cElements = 1
+        MemInt = .arr(0)
+        .sa.rgsabound0.cElements = 0
+        .sa.pvData = NULL_PTR
+    End With
 End Property
 
 Private Property Let MemInt(ByVal memAddress As LongPtr, ByVal newValue As Integer)
-    MemCopy memAddress, VarPtr(newValue), 2
+    Static ia As IntegerAccessor
+    With ia
+        If .sa.cDims = 0 Then InitAccessor VarPtr(ia), .sa, 2
+        .sa.pvData = memAddress
+        .sa.rgsabound0.cElements = 1
+        .arr(0) = newValue
+        .sa.rgsabound0.cElements = 0
+        .sa.pvData = NULL_PTR
+    End With
 End Property
 
 Private Property Get MemLong(ByVal memAddress As LongPtr) As Long
@@ -1731,11 +1768,11 @@ End Property
 
 #If Win64 Then
 Private Property Get MemLongLong(ByVal memAddress As LongPtr) As LongLong
-    MemCopy VarPtr(MemLongLong), memAddress, 8
+    MemLongLong = MemLongPtr(memAddress)
 End Property
 
 Private Property Let MemLongLong(ByVal memAddress As LongPtr, ByVal newValue As LongLong)
-    MemCopy memAddress, VarPtr(newValue), 8
+    MemLongPtr(memAddress) = newValue
 End Property
 #End If
 
@@ -2373,18 +2410,23 @@ Public Function CreateCallback(ByVal instance As Object, _
         End If
 
         ' Reconstruct JITMethodIR signature for methodName using original stub addresses
-        Dim ovrCount As Long: ovrCount = m_cache(cIdx).slotCount
+        Dim ovrCount As Long: ovrCount = 0
         Dim ovftOverrides() As Long
         Dim stubOverrides() As LongPtr
         Dim exHdrOverrides() As LongPtr
-        ReDim ovftOverrides(0 To ovrCount - 1)
-        ReDim stubOverrides(0 To ovrCount - 1)
-        ReDim exHdrOverrides(0 To ovrCount - 1)
-        For sIdx = 0 To ovrCount - 1
-            ovftOverrides(sIdx) = m_cache(cIdx).slots(sIdx).oVft
-            stubOverrides(sIdx) = m_cache(cIdx).slots(sIdx).origStub
-            exHdrOverrides(sIdx) = m_cache(cIdx).slots(sIdx).origExHdr
-        Next sIdx
+        If m_cache(cIdx).slotCount > 0 Then
+            ReDim ovftOverrides(0 To m_cache(cIdx).slotCount - 1)
+            ReDim stubOverrides(0 To m_cache(cIdx).slotCount - 1)
+            ReDim exHdrOverrides(0 To m_cache(cIdx).slotCount - 1)
+            For sIdx = 0 To m_cache(cIdx).slotCount - 1
+                If m_cache(cIdx).slots(sIdx).tearVTable = 0 Then
+                    ovftOverrides(ovrCount) = m_cache(cIdx).slots(sIdx).oVft
+                    stubOverrides(ovrCount) = m_cache(cIdx).slots(sIdx).origStub
+                    exHdrOverrides(ovrCount) = m_cache(cIdx).slots(sIdx).origExHdr
+                    ovrCount = ovrCount + 1
+                End If
+            Next sIdx
+        End If
 
         Dim methods() As JITMethodIR, mCount As Long
         If Not ReadTypeInfoSignatures(instance, pVTable, methods, mCount, False) Then
@@ -2624,7 +2666,12 @@ Public Function AuditProject(Optional ByVal contextObject As Object = Nothing, _
     #If Mac Then
         AuditProject = "macOS: VBA fallback"
     #Else
-        Dim lines As String
+        Dim linesArr() As String, linesCnt As Long, linesCap As Long
+        Dim hitArr() As String, hitCnt As Long, hitCap As Long
+        Dim addrArr() As String, addrCnt As Long, addrCap As Long
+        linesCap = 32: ReDim linesArr(0 To linesCap - 1)
+        hitCap = 64: ReDim hitArr(0 To hitCap - 1)
+        addrCap = 64: ReDim addrArr(0 To addrCap - 1)
         Dim totalMods As Long, totalArmed As Long
         Dim totalProcs As Long, totalComp As Long, totalFall As Long
         Dim totalHits As Long, hitProcs As Long
@@ -2669,21 +2716,23 @@ Public Function AuditProject(Optional ByVal contextObject As Object = Nothing, _
         For i = 0 To m_lazyModCount - 1
             If m_lazyMods(i).inUse And m_lazyMods(i).isArmed Then
                 totalArmed = totalArmed + 1
-                lines = lines & "ARMED|BAS|" & m_lazyMods(i).modName & "|procs=" & m_lazyMods(i).procCount & vbCrLf
+                If linesCnt >= linesCap Then linesCap = linesCap * 2: ReDim Preserve linesArr(0 To linesCap - 1)
+                linesArr(linesCnt) = "ARMED|BAS|" & m_lazyMods(i).modName & "|procs=" & m_lazyMods(i).procCount
+                linesCnt = linesCnt + 1
             End If
         Next i
         For i = 0 To m_lazyClsCount - 1
             If m_lazyCls(i).inUse And m_lazyCls(i).isArmed And m_lazyCls(i).slotCount > 0 Then
                 If IIf(m_lazyCls(i).isDocument, includeDocuments, includeClasses) Then
                     totalArmed = totalArmed + 1
-                    lines = lines & "ARMED|CLS|" & m_lazyCls(i).clsName & "|procs=" & m_lazyCls(i).slotCount & vbCrLf
+                    If linesCnt >= linesCap Then linesCap = linesCap * 2: ReDim Preserve linesArr(0 To linesCap - 1)
+                    linesArr(linesCnt) = "ARMED|CLS|" & m_lazyCls(i).clsName & "|procs=" & m_lazyCls(i).slotCount
+                    linesCnt = linesCnt + 1
                 End If
             End If
         Next i
 
         ' 2. Report all compiled/cached .bas, .cls, and Document entries + live native hit counts
-        Dim hitLines As String
-        Dim addrLines As String
         For i = 0 To m_cacheCount - 1
             If m_cache(i).inUse Then
                 Dim isBas As Boolean: isBas = m_cache(i).isBasModule
@@ -2705,13 +2754,17 @@ Public Function AuditProject(Optional ByVal contextObject As Object = Nothing, _
                                 hitProcs = hitProcs + 1
                                 If (&H7FFFFFFF - mHits) < h Then mHits = &H7FFFFFFF Else mHits = mHits + h
                                 If (&H7FFFFFFF - totalHits) < h Then totalHits = &H7FFFFFFF Else totalHits = totalHits + h
-                                hitLines = hitLines & "NATIVE_HIT|" & m_cache(i).typeNameStr & "." & m_cache(i).slots(s).methodName & "|hits=" & h & "|bytes=" & m_cache(i).slots(s).nativeSize & vbCrLf
+                                If hitCnt >= hitCap Then hitCap = hitCap * 2: ReDim Preserve hitArr(0 To hitCap - 1)
+                                hitArr(hitCnt) = "NATIVE_HIT|" & m_cache(i).typeNameStr & "." & m_cache(i).slots(s).methodName & "|hits=" & h & "|bytes=" & m_cache(i).slots(s).nativeSize
+                                hitCnt = hitCnt + 1
                             End If
                             If includeAddresses And m_cache(i).slots(s).nativeAddr <> 0 And m_cache(i).slots(s).nativeSize > 0 Then
-                                addrLines = addrLines & "ADDR|" & m_cache(i).typeNameStr & "." & m_cache(i).slots(s).methodName _
-                                          & "|" & Hex$(m_cache(i).slots(s).nativeAddr) _
-                                          & "|" & Hex$(UnsignedAdd(m_cache(i).slots(s).nativeAddr, m_cache(i).slots(s).nativeSize)) _
-                                          & "|" & Hex$(m_cache(i).slots(s).vbeGateAddr) & vbCrLf
+                                If addrCnt >= addrCap Then addrCap = addrCap * 2: ReDim Preserve addrArr(0 To addrCap - 1)
+                                addrArr(addrCnt) = "ADDR|" & m_cache(i).typeNameStr & "." & m_cache(i).slots(s).methodName _
+                                                 & "|" & Hex$(m_cache(i).slots(s).nativeAddr) _
+                                                 & "|" & Hex$(UnsignedAdd(m_cache(i).slots(s).nativeAddr, m_cache(i).slots(s).nativeSize)) _
+                                                 & "|" & Hex$(m_cache(i).slots(s).vbeGateAddr)
+                                addrCnt = addrCnt + 1
                             End If
                         End If
                     Next s
@@ -2720,11 +2773,13 @@ Public Function AuditProject(Optional ByVal contextObject As Object = Nothing, _
                     totalFall = totalFall + m_cache(i).fallbackCount
                     Dim kindTag As String
                     If isBas Then kindTag = "BAS" Else kindTag = "CLS"
-                    lines = lines & "CACHE|" & kindTag & "|" & m_cache(i).typeNameStr _
-                                  & "|total=" & m_cache(i).slotCount _
-                                  & "|compiled=" & m_cache(i).compiledCount _
-                                  & "|fallback=" & m_cache(i).fallbackCount _
-                                  & "|nativeHits=" & mHits & vbCrLf
+                    If linesCnt >= linesCap Then linesCap = linesCap * 2: ReDim Preserve linesArr(0 To linesCap - 1)
+                    linesArr(linesCnt) = "CACHE|" & kindTag & "|" & m_cache(i).typeNameStr _
+                                       & "|total=" & m_cache(i).slotCount _
+                                       & "|compiled=" & m_cache(i).compiledCount _
+                                       & "|fallback=" & m_cache(i).fallbackCount _
+                                       & "|nativeHits=" & mHits
+                    linesCnt = linesCnt + 1
                 End If
             End If
         Next i
@@ -2733,7 +2788,11 @@ Public Function AuditProject(Optional ByVal contextObject As Object = Nothing, _
         hdr = Version() & " | cachedMods=" & totalMods & " armedLazy=" & totalArmed _
             & " | procs=" & totalProcs & " compiled=" & totalComp & " fallback=" & totalFall _
             & " | nativeExecutedProcs=" & hitProcs & " totalNativeHits=" & totalHits & vbCrLf
-        AuditProject = hdr & lines & hitLines & addrLines
+        Dim linesStr As String, hitStr As String, addrStr As String
+        If linesCnt > 0 Then ReDim Preserve linesArr(0 To linesCnt - 1): linesStr = Join(linesArr, vbCrLf) & vbCrLf
+        If hitCnt > 0 Then ReDim Preserve hitArr(0 To hitCnt - 1): hitStr = Join(hitArr, vbCrLf) & vbCrLf
+        If addrCnt > 0 Then ReDim Preserve addrArr(0 To addrCnt - 1): addrStr = Join(addrArr, vbCrLf) & vbCrLf
+        AuditProject = hdr & linesStr & hitStr & addrStr
     #End If
 End Function
 
@@ -2772,6 +2831,7 @@ Public Function DisassembleModuleIR(ByVal moduleName As String, _
         If Len(moduleName) = 0 Then Exit Function
         EnsureArenaInitialized
         If Not EnsureCalibrated() Then Exit Function
+        DisarmLazyModuleByName moduleName
 
         Dim cIdx As Long: cIdx = FindValidModuleCacheEntry(moduleName)
         Dim cachedSlots As Long: cachedSlots = 0
@@ -2865,6 +2925,7 @@ Public Function CompileModulePreviewBytes(ByVal moduleName As String, _
         If Len(moduleName) = 0 Or Len(procName) = 0 Then Exit Function
         EnsureArenaInitialized
         If Not EnsureCalibrated() Then Exit Function
+        DisarmLazyModuleByName moduleName
 
         Dim cIdx As Long: cIdx = FindValidModuleCacheEntry(moduleName)
         Dim rtmiOvr() As LongPtr, exHdrOvr() As LongPtr, ovrCnt As Long: ovrCnt = 0
@@ -3111,7 +3172,7 @@ Public Function CompileClassEx(ByVal className As String, _
             End If
         End If
 
-        CompileClassEx = CompileInternal(Nothing, pVTable, uncheckedMath, False, className, pTI)
+        CompileClassEx = CompileInternal(Nothing, pVTable, uncheckedMath, True, className, pTI)
         ReleaseComObj pTI
     #End If
 End Function
@@ -3360,6 +3421,9 @@ Public Function UncompileProject() As Long
         m_lazyProcCount = 0
         m_lazyClsCount = 0
         m_lazyClsSlotCount = 0
+        If m_lazyClsSlotCap > 0 Then
+            ReDim m_lazyClsSlotHits(0 To m_lazyClsSlotCap - 1)
+        End If
         m_lazyStubUsed = 0
         m_lazyMetaSlabUsed = 0
         m_lazyClsMetaSlabUsed = 0
@@ -4562,7 +4626,10 @@ Private Function FindValidCacheEntry(ByVal pVTable As LongPtr) As Long
                 If m_cache(i).slots(s).isCompiled Then
                     Dim chkVt As LongPtr
                     chkVt = IIf(m_cache(i).slots(s).tearVTable <> 0, m_cache(i).slots(s).tearVTable, pVTable)
-                    If MemLongPtr(UnsignedAdd(chkVt, m_cache(i).slots(s).oVft)) <> m_cache(i).slots(s).patchedStub Then
+                    Dim pChkSlot As LongPtr: pChkSlot = UnsignedAdd(chkVt, m_cache(i).slots(s).oVft)
+                    If Not IsReadableMem(pChkSlot, PTR_SIZE) Then
+                        stillIntact = False
+                    ElseIf MemLongPtr(pChkSlot) <> m_cache(i).slots(s).patchedStub Then
                         stillIntact = False
                     End If
                     Exit For
@@ -4590,7 +4657,10 @@ Private Function FindValidClassCacheEntryByName(ByVal className As String) As Lo
                     If m_cache(i).slots(s).isCompiled Then
                         Dim chkVt As LongPtr
                         chkVt = IIf(m_cache(i).slots(s).tearVTable <> 0, m_cache(i).slots(s).tearVTable, m_cache(i).pVTable)
-                        If MemLongPtr(UnsignedAdd(chkVt, m_cache(i).slots(s).oVft)) <> m_cache(i).slots(s).patchedStub Then
+                        Dim pChkSlotN As LongPtr: pChkSlotN = UnsignedAdd(chkVt, m_cache(i).slots(s).oVft)
+                        If Not IsReadableMem(pChkSlotN, PTR_SIZE) Then
+                            stillIntact = False
+                        ElseIf MemLongPtr(pChkSlotN) <> m_cache(i).slots(s).patchedStub Then
                             stillIntact = False
                         End If
                         Exit For
@@ -4736,7 +4806,8 @@ Private Sub AppendPartialLazySlot(ByVal isBas As Boolean, _
                                   ByVal pVTableOrKey As LongPtr, _
                                   ByVal typeNameStr As String, _
                                   ByVal uncheckedMath As Boolean, _
-                                  ByRef slot As CachedSlotEntry)
+                                  ByRef slot As CachedSlotEntry, _
+                                  Optional ByVal isDoc As Boolean = False)
     Dim cIdx As Long
     If isBas Then
         cIdx = FindValidModuleCacheEntry(typeNameStr)
@@ -4747,6 +4818,7 @@ Private Sub AppendPartialLazySlot(ByVal isBas As Boolean, _
         Dim entry As CachedVTableEntry
         entry.inUse = True
         entry.isBasModule = isBas
+        entry.isDocument = isDoc
         entry.isPartialLazy = True
         entry.pVTable = pVTableOrKey
         entry.typeNameStr = typeNameStr
@@ -4793,6 +4865,17 @@ Private Sub DisarmSingleLazyBasProc(ByVal p As Long)
     End If
     VTableEndBatch
     m_lazyProcRtmi(p) = 0
+    Dim dmIdx As Long: dmIdx = m_lazyProcMod(p)
+    If dmIdx >= 0 And dmIdx < m_lazyModCount Then
+        Dim anyRem As Boolean: anyRem = False
+        Dim dpK As Long
+        For dpK = m_lazyMods(dmIdx).firstProcIdx To m_lazyMods(dmIdx).firstProcIdx + m_lazyMods(dmIdx).procCount - 1
+            If dpK >= 0 And dpK < m_lazyProcCount Then
+                If m_lazyProcRtmi(dpK) <> 0 Then anyRem = True: Exit For
+            End If
+        Next dpK
+        If Not anyRem Then m_lazyMods(dmIdx).isArmed = False
+    End If
 End Sub
 
 Private Sub DisarmSingleLazyClassSlot(ByVal s As Long)
@@ -5486,6 +5569,8 @@ End Sub
 
 Private Function CompileSingleLazyBasProc(ByVal lazyProcId As Long) As LongPtr
         On Error GoTo SingleBasErr
+        Dim inArenaB As Boolean: inArenaB = False
+        Dim inVtB As Boolean: inVtB = False
         Dim modIdx As Long: modIdx = m_lazyProcMod(lazyProcId)
         Dim pTargetRtmi As LongPtr: pTargetRtmi = m_lazyProcRtmi(lazyProcId)
         Dim pOrigEx As LongPtr: pOrigEx = m_lazyProcOrigEx(lazyProcId)
@@ -5553,7 +5638,7 @@ Private Function CompileSingleLazyBasProc(ByVal lazyProcId As Long) As LongPtr
         End If
         m_allowLazyBasDefer = False
         ResolvePendingLazyBasCalls methods, 1, 0, pModTI
-        If pModTI <> 0 Then ReleaseComObj pModTI
+        If pModTI <> 0 Then ReleaseComObj pModTI: pModTI = 0
 
         Dim slot As CachedSlotEntry
         With slot
@@ -5568,6 +5653,8 @@ Private Function CompileSingleLazyBasProc(ByVal lazyProcId As Long) As LongPtr
         End With
 
         If methods(0).isEligible And (Not methods(0).hasBreakpoint) Then
+            TryInlineCrossModuleLeafCalls methods(0)
+            TryHoistInvariantByRefScalars methods(0)
             Dim codeBytes() As Byte, cbCode As Long, prologBytes As Long, frameBytes As Long
             Dim gateOff As Long, gateFrameBytes As Long
             Dim unwindBuf() As Byte, cbUnwind As Long: cbUnwind = 0
@@ -5575,7 +5662,7 @@ Private Function CompileSingleLazyBasProc(ByVal lazyProcId As Long) As LongPtr
             methods(0).hitCounterPtr = pHitBas
             slot.hitCounterPtr = pHitBas
 
-            ArenaBeginBatch
+            ArenaBeginBatch: inArenaB = True
             Dim okBas As Boolean
             okBas = CompileMethodIR(methods(0), codeBytes, cbCode, prologBytes, frameBytes, _
                                     unchk, archAuto, True, gateOff, gateFrameBytes, True)
@@ -5587,16 +5674,22 @@ Private Function CompileSingleLazyBasProc(ByVal lazyProcId As Long) As LongPtr
                                           prologBytes, frameBytes, gateFrameBytes, _
                                           pFakeEx, unwindBuf, cbUnwind)
             End If
-            ArenaEndBatch
+            ArenaEndBatch: inArenaB = False
 
             If pNat <> 0 And pFakeEx <> 0 Then
                 Dim offExB As Long: offExB = GetRtmiExHdrOffset()
-                VTableBeginBatch
+                VTableBeginBatch: inVtB = True
                 Dim patchedB As Boolean: patchedB = PatchVTableSlot(methods(0).pRTMI, offExB, pFakeEx, methods(0).pExHdr)
-                VTableEndBatch
+                VTableEndBatch: inVtB = False
                 If patchedB Then
                     slot.isCompiled = True
                     slot.callsVba = methods(0).callsVba
+                    slot.hasRetType = True
+                    slot.retType = methods(0).retType
+                    If IsEligibleLeafForInline(methods(0)) Then
+                        slot.hasLeafIR = True
+                        slot.leafIR = methods(0)
+                    End If
                     slot.nativeAddr = pNat
                     slot.vbeGateAddr = UnsignedAdd(pNat, gateOff)
                     slot.fakeExHdr = pFakeEx
@@ -5616,11 +5709,17 @@ Private Function CompileSingleLazyBasProc(ByVal lazyProcId As Long) As LongPtr
         Exit Function
 SingleBasErr:
         On Error Resume Next
+        m_allowLazyBasDefer = False
+        If inArenaB Then ArenaEndBatch: inArenaB = False
+        If inVtB Then VTableEndBatch: inVtB = False
+        If pModTI <> 0 Then ReleaseComObj pModTI: pModTI = 0
         CompileSingleLazyBasProc = 0
 End Function
 
 Private Function CompileSingleLazyClassSlot(ByVal lazySlotId As Long, ByVal wantVbeGate As Boolean) As LongPtr
         On Error GoTo SingleClsErr
+        Dim inArenaC As Boolean: inArenaC = False
+        Dim inVtC As Boolean: inVtC = False
         Dim clsIdx As Long: clsIdx = m_lazyClsSlotCls(lazySlotId)
         Dim pVt As LongPtr: pVt = m_lazyClsSlotVt(lazySlotId)
         Dim oVft As Long: oVft = m_lazyClsSlotOVft(lazySlotId)
@@ -5673,8 +5772,15 @@ Private Function CompileSingleLazyClassSlot(ByVal lazySlotId As Long, ByVal want
         If gotTA Then
             Dim ta As TYPEATTR_HDR
             MemCopy VarPtr(ta), pTypeAttr, LenB(ta)
+            Dim cachedFidx1 As Long: cachedFidx1 = TiFidxGet(pTI, oVft)
+            Dim fiStart As Long: fiStart = 0
+            Dim fiEnd As Long: fiEnd = ta.cFuncs - 1
+            Dim usedFidxCache As Boolean: usedFidxCache = False
+            If cachedFidx1 > 0 And cachedFidx1 <= ta.cFuncs Then
+                fiStart = cachedFidx1 - 1: fiEnd = cachedFidx1 - 1: usedFidxCache = True
+            End If
             Dim fi As Long
-            For fi = 0 To ta.cFuncs - 1
+            For fi = fiStart To fiEnd
                 Dim pFD As LongPtr: pFD = 0
                 Dim gotFD As Boolean: gotFD = False
                 If m_pFcVtbl <> 0 Then
@@ -5692,6 +5798,9 @@ Private Function CompileSingleLazyClassSlot(ByVal lazySlotId As Long, ByVal want
                 If gotFD Then
                     Dim fd As FUNCDESC_UDT
                     MemCopy VarPtr(fd), pFD, LenB(fd)
+                    If (Not usedFidxCache) And (fd.wFuncFlags And FUNCFLAG_FRESTRICTED) = 0 Then
+                        TiFidxPutIfAbsent pTI, fd.oVft, fi + 1
+                    End If
                     If fd.oVft = oVft And (fd.wFuncFlags And FUNCFLAG_FRESTRICTED) = 0 Then
                         ParseFuncDesc pTI, pVt, fd, methods(0), True
                         foundPub = True
@@ -5706,6 +5815,38 @@ Private Function CompileSingleLazyClassSlot(ByVal lazySlotId As Long, ByVal want
                     If foundPub Then Exit For
                 End If
             Next fi
+            If usedFidxCache And (Not foundPub) Then
+                For fi = 0 To ta.cFuncs - 1
+                    pFD = 0: gotFD = False
+                    If m_pFcVtbl <> 0 Then
+                        fcS.isCom = 1: fcS.pTarget = pTI: fcS.oVft = 5 * PTR_SIZE: fcS.nArgs = 2
+                        fcS.a0 = fi: fcS.a1 = VarPtr(pFD)
+                        InvokeFastCall fcS
+                        gotFD = (CLng(fcS.retVal) = 0 And pFD <> 0)
+                    Else
+                        vArgs(0) = fi: vtArgs(0) = vbLong: pArgs(0) = VarPtr(vArgs(0))
+                        vArgs(1) = VarPtr(pFD): vtArgs(1) = vbLongPtr: pArgs(1) = VarPtr(vArgs(1))
+                        If DispCallFunc(pTI, 5 * PTR_SIZE, CC_STDCALL, vbLong, 2, vtArgs(0), pArgs(0), vRet) = 0 Then
+                            gotFD = (CLng(vRet) = 0 And pFD <> 0)
+                        End If
+                    End If
+                    If gotFD Then
+                        MemCopy VarPtr(fd), pFD, LenB(fd)
+                        If fd.oVft = oVft And (fd.wFuncFlags And FUNCFLAG_FRESTRICTED) = 0 Then
+                            ParseFuncDesc pTI, pVt, fd, methods(0), True
+                            foundPub = True
+                        End If
+                        If m_pFcVtbl <> 0 Then
+                            fcS.isCom = 1: fcS.pTarget = pTI: fcS.oVft = 20 * PTR_SIZE: fcS.nArgs = 1: fcS.a0 = pFD
+                            InvokeFastCall fcS
+                        Else
+                            vArgs(0) = pFD: vtArgs(0) = vbLongPtr: pArgs(0) = VarPtr(vArgs(0))
+                            DispCallFunc pTI, 20 * PTR_SIZE, CC_STDCALL, vbEmpty, 1, vtArgs(0), pArgs(0), vRet
+                        End If
+                        If foundPub Then Exit For
+                    End If
+                Next fi
+            End If
             If m_pFcVtbl <> 0 Then
                 fcS.isCom = 1: fcS.pTarget = pTI: fcS.oVft = 19 * PTR_SIZE: fcS.nArgs = 1: fcS.a0 = pTypeAttr
                 InvokeFastCall fcS
@@ -5717,7 +5858,7 @@ Private Function CompileSingleLazyClassSlot(ByVal lazySlotId As Long, ByVal want
 
         If Not foundPub Then
             If Not TryBuildFriendMethodIR(pOrig, oVft, methods(0)) Then
-                ReleaseComObj pTI
+                ReleaseComObj pTI: pTI = 0
                 If wantVbeGate Then CompileSingleLazyClassSlot = BuildFallbackVbeGateFromOrigStub(pOrig)
                 Exit Function
             End If
@@ -5741,7 +5882,7 @@ Private Function CompileSingleLazyClassSlot(ByVal lazySlotId As Long, ByVal want
             TryHoistInvariantMeFields methods(0)
             TryHoistInvariantByRefScalars methods(0)
         End If
-        ReleaseComObj pTI
+        ReleaseComObj pTI: pTI = 0
 
         Dim slot As CachedSlotEntry
         With slot
@@ -5765,23 +5906,23 @@ Private Function CompileSingleLazyClassSlot(ByVal lazySlotId As Long, ByVal want
             methods(0).hitCounterPtr = pHitCls
             slot.hitCounterPtr = pHitCls
 
-            ArenaBeginBatch
+            ArenaBeginBatch: inArenaC = True
             Dim okCls As Boolean
             okCls = CompileMethodIR(methods(0), codeBytes, cbCode, prologBytes, frameBytes, _
-                                    unchk, archAuto, True, gateOff, gateFrameBytes)
+                                    unchk, archAuto, True, gateOff, gateFrameBytes, True)
             Dim pNative As LongPtr: pNative = 0
             Dim pFakeExHdr As LongPtr: pFakeExHdr = 0
             If okCls Then
                 cbUnwind = GetLastX64UnwindInfo(unwindBuf)
-                pNative = ArenaPublishMethod(methods(0), codeBytes, cbCode, gateOff, _
+                pNative = ArenaPublishMethod(methods(0), m_buf, cbCode, gateOff, _
                                              prologBytes, frameBytes, gateFrameBytes, _
                                              pFakeExHdr, unwindBuf, cbUnwind)
             End If
-            ArenaEndBatch
+            ArenaEndBatch: inArenaC = False
 
             If pNative <> 0 Then
                 Dim offExC As Long: offExC = GetRtmiExHdrOffset()
-                VTableBeginBatch
+                VTableBeginBatch: inVtC = True
                 Dim patchedC As Boolean: patchedC = PatchVTableSlot(pVt, oVft, pNative, methods(0).pOrigStub)
                 If patchedC Then
                     Dim isLc As Boolean
@@ -5801,10 +5942,16 @@ Private Function CompileSingleLazyClassSlot(ByVal lazySlotId As Long, ByVal want
                         End If
                     End If
                 End If
-                VTableEndBatch
+                VTableEndBatch: inVtC = False
                 If patchedC Then
                     slot.isCompiled = True
                     slot.callsVba = methods(0).callsVba
+                    slot.hasRetType = True
+                    slot.retType = methods(0).retType
+                    If IsEligibleLeafForInline(methods(0)) Then
+                        slot.hasLeafIR = True
+                        slot.leafIR = methods(0)
+                    End If
                     slot.nativeAddr = pNative
                     If gateOff > 0 Then
                         slot.vbeGateAddr = UnsignedAdd(pNative, gateOff)
@@ -5814,7 +5961,7 @@ Private Function CompileSingleLazyClassSlot(ByVal lazySlotId As Long, ByVal want
                     End If
                     slot.patchedStub = pNative
                     slot.statusText = "JIT Compiled (" & slot.nativeSize & " bytes" & IIf(unchk, ", WrappingMath", "") & ")"
-                    AppendPartialLazySlot False, pVt, clsName, unchk, slot
+                    AppendPartialLazySlot False, pVt, clsName, unchk, slot, m_lazyCls(clsIdx).isDocument
                     If wantVbeGate Then
                         CompileSingleLazyClassSlot = slot.vbeGateAddr
                     Else
@@ -5832,11 +5979,15 @@ Private Function CompileSingleLazyClassSlot(ByVal lazySlotId As Long, ByVal want
             If pFbGateC = 0 Then pFbGateC = BuildFallbackVbeGateFromOrigStub(pOrig)
             slot.vbeGateAddr = pFbGateC
         End If
-        AppendPartialLazySlot False, pVt, clsName, unchk, slot
+        AppendPartialLazySlot False, pVt, clsName, unchk, slot, m_lazyCls(clsIdx).isDocument
         If wantVbeGate Then CompileSingleLazyClassSlot = pFbGateC
         Exit Function
 SingleClsErr:
         On Error Resume Next
+        m_allowLazyBasDefer = False
+        If inArenaC Then ArenaEndBatch: inArenaC = False
+        If inVtC Then VTableEndBatch: inVtC = False
+        If pTI <> 0 Then ReleaseComObj pTI: pTI = 0
         If wantVbeGate Then CompileSingleLazyClassSlot = 0 Else CompileSingleLazyClassSlot = pOrig
 End Function
 
@@ -5877,40 +6028,66 @@ Private Function FindLazyModuleByName(ByVal moduleName As String) As Long
     Next i
 End Function
 
-Private Function FindLazyBasModIdxByRtmi(ByVal pTargetRtmi As LongPtr) As Long
-    FindLazyBasModIdxByRtmi = -1
-        If pTargetRtmi = 0 Or m_lazyProcCount <= 0 Then Exit Function
-        Dim p As Long
-        For p = 0 To m_lazyProcCount - 1
-            If m_lazyProcRtmi(p) = pTargetRtmi Then
-                Dim modIdx As Long: modIdx = m_lazyProcMod(p)
-                If modIdx >= 0 And modIdx < m_lazyModCount Then
-                    If m_lazyMods(modIdx).inUse And m_lazyMods(modIdx).isArmed Then
-                        FindLazyBasModIdxByRtmi = modIdx
-                        Exit Function
-                    End If
-                End If
-                Exit Function
-            End If
-        Next p
-End Function
+Private Sub EnsureLazyRtmiIndex()
+    If m_lazyProcCount <= 0 Then
+        m_lazyRtmiCap = 0: m_lazyRtmiBuiltFor = 0
+        Exit Sub
+    End If
+    If m_lazyRtmiBuiltFor = m_lazyProcCount And m_lazyRtmiCap > 0 Then Exit Sub
+    Dim cap As Long: cap = 64
+    Do While cap < m_lazyProcCount * 2: cap = cap * 2: Loop
+    ReDim m_lazyRtmiKeys(0 To cap - 1)
+    ReDim m_lazyRtmiVals(0 To cap - 1)
+    Dim mask As Long: mask = cap - 1
+    Dim p As Long, h As Long, k As LongPtr
+    For p = 0 To m_lazyProcCount - 1
+        k = m_lazyProcRtmi(p)
+        If k <> 0 Then
+            h = MemLong(VarPtr(k))
+            h = ((h \ 8) Xor (h \ 65536)) And mask
+            Do While m_lazyRtmiVals(h) <> 0
+                If m_lazyRtmiKeys(h) = k Then Exit Do
+                h = (h + 1) And mask
+            Loop
+            m_lazyRtmiKeys(h) = k
+            m_lazyRtmiVals(h) = p + 1
+        End If
+    Next p
+    m_lazyRtmiCap = cap
+    m_lazyRtmiBuiltFor = m_lazyProcCount
+End Sub
 
 Private Function FindLazyBasProcIdxByRtmi(ByVal pTargetRtmi As LongPtr) As Long
     FindLazyBasProcIdxByRtmi = -1
-        If pTargetRtmi = 0 Or m_lazyProcCount <= 0 Then Exit Function
-        Dim p As Long
-        For p = 0 To m_lazyProcCount - 1
-            If m_lazyProcRtmi(p) = pTargetRtmi Then
-                Dim modIdx As Long: modIdx = m_lazyProcMod(p)
-                If modIdx >= 0 And modIdx < m_lazyModCount Then
-                    If m_lazyMods(modIdx).inUse And m_lazyMods(modIdx).isArmed Then
-                        FindLazyBasProcIdxByRtmi = p
-                        Exit Function
+    If pTargetRtmi = 0 Or m_lazyProcCount <= 0 Then Exit Function
+    EnsureLazyRtmiIndex
+    If m_lazyRtmiCap <= 0 Then Exit Function
+    Dim mask As Long: mask = m_lazyRtmiCap - 1
+    Dim h As Long: h = MemLong(VarPtr(pTargetRtmi))
+    h = ((h \ 8) Xor (h \ 65536)) And mask
+    Do While m_lazyRtmiVals(h) <> 0
+        If m_lazyRtmiKeys(h) = pTargetRtmi Then
+            Dim p As Long: p = m_lazyRtmiVals(h) - 1
+            If p >= 0 And p < m_lazyProcCount Then
+                If m_lazyProcRtmi(p) = pTargetRtmi Then
+                    Dim modIdx As Long: modIdx = m_lazyProcMod(p)
+                    If modIdx >= 0 And modIdx < m_lazyModCount Then
+                        If m_lazyMods(modIdx).inUse And m_lazyMods(modIdx).isArmed Then
+                            FindLazyBasProcIdxByRtmi = p
+                        End If
                     End If
                 End If
-                Exit Function
             End If
-        Next p
+            Exit Function
+        End If
+        h = (h + 1) And mask
+    Loop
+End Function
+
+Private Function FindLazyBasModIdxByRtmi(ByVal pTargetRtmi As LongPtr) As Long
+    FindLazyBasModIdxByRtmi = -1
+    Dim p As Long: p = FindLazyBasProcIdxByRtmi(pTargetRtmi)
+    If p >= 0 Then FindLazyBasModIdxByRtmi = m_lazyProcMod(p)
 End Function
 
 Private Function TryCompileLazyBasForRtmi(ByVal pTargetRtmi As LongPtr, Optional ByVal maxDepth As Long = 4) As LongPtr
@@ -6194,6 +6371,16 @@ Private Function ProbeDualPropGet_Internal(ByVal pDisp As LongPtr, _
         ReleaseComObj pQiCheck
         If Not samePtr Then ReleaseComObj pTI: Exit Function
 
+        ' Fast O(1) DISPID resolution via IDispatch::GetIDsOfNames eliminates O(cFuncs) GetNames BSTR allocs!
+        Dim iidNull(0 To 3) As Long
+        Dim targetMemId As Long: targetMemId = 0
+        Dim haveTargetMemId As Boolean: haveTargetMemId = False
+        fc.pTarget = pDisp: fc.oVft = 5 * PTR_SIZE: fc.nArgs = 5
+        fc.a0 = VarPtr(iidNull(0)): fc.a1 = VarPtr(pMemberWStr): fc.a2 = 1
+        fc.a3 = &H400&: fc.a4 = VarPtr(targetMemId)
+        InvokeFastCall fc
+        If MemLong(VarPtr(fc.retVal)) = 0 Then haveTargetMemId = True
+
         Dim fi As Long, pFD As LongPtr, fd As FUNCDESC_UDT
         Dim bstrName As LongPtr, cNames As Long, fnLow As String
         Dim pFreeB As LongPtr: pFreeB = GetOleSysFreeString((PTR_SIZE = 8))
@@ -6209,18 +6396,26 @@ Private Function ProbeDualPropGet_Internal(ByVal pDisp As LongPtr, _
                              And fd.callconv = CC_STDCALL And fd.elemdescFunc.tdesc.vt = 25 _
                              And fd.lprgelemdescParam <> 0 _
                              And fd.oVft >= 7 * PTR_SIZE And (fd.oVft And (PTR_SIZE - 1)) = 0 And fd.oVft < 16384)
+                If matchCand And haveTargetMemId Then
+                    If fd.memid <> targetMemId Then matchCand = False
+                End If
                 If matchCand Then
-                    bstrName = 0: cNames = 0
-                    fc.pTarget = pTI: fc.oVft = 7 * PTR_SIZE: fc.nArgs = 4
-                    fc.a0 = fd.memid: fc.a1 = VarPtr(bstrName): fc.a2 = 1: fc.a3 = VarPtr(cNames)
-                    InvokeFastCall fc
-                    If MemLong(VarPtr(fc.retVal)) = 0 And bstrName <> 0 Then
-                        fnLow = LCase$(ReadShortWStrAt(bstrName))
-                        If pFreeB <> 0 Then
-                            Dim fcF As FastCallObj: fcF.pTarget = pFreeB: fcF.nArgs = 1: fcF.a0 = bstrName
-                            InvokeFastCall fcF
+                    Dim nameMatches As Boolean: nameMatches = haveTargetMemId
+                    If Not nameMatches Then
+                        bstrName = 0: cNames = 0
+                        fc.pTarget = pTI: fc.oVft = 7 * PTR_SIZE: fc.nArgs = 4
+                        fc.a0 = fd.memid: fc.a1 = VarPtr(bstrName): fc.a2 = 1: fc.a3 = VarPtr(cNames)
+                        InvokeFastCall fc
+                        If MemLong(VarPtr(fc.retVal)) = 0 And bstrName <> 0 Then
+                            fnLow = LCase$(ReadShortWStrAt(bstrName))
+                            If pFreeB <> 0 Then
+                                Dim fcF As FastCallObj: fcF.pTarget = pFreeB: fcF.nArgs = 1: fcF.a0 = bstrName
+                                InvokeFastCall fcF
+                            End If
+                            nameMatches = (fnLow = targetName)
                         End If
-                        If fnLow = targetName Then
+                    End If
+                    If nameMatches Then
                             Dim rVt As Long: rVt = 0
                             Dim pElem0 As ELEMDESC_UDT
                             MemCopy VarPtr(pElem0), fd.lprgelemdescParam, LenB(pElem0)
@@ -6266,7 +6461,6 @@ Private Function ProbeDualPropGet_Internal(ByVal pDisp As LongPtr, _
                             End If
                             ReleaseComObj pTI
                             Exit Function
-                        End If
                     End If
                 End If
                 fc.pTarget = pTI: fc.oVft = 20 * PTR_SIZE: fc.nArgs = 1: fc.a0 = pFD: InvokeFastCall fc
@@ -6366,6 +6560,7 @@ Private Function DisarmLazyClass(ByVal clsIdx As Long) As Long
     VTableBeginBatch
     Dim s As Long
     For s = firstS To firstS + cntS - 1
+        If s >= m_lazyClsSlotCount Then Exit For
         If m_lazyClsSlotVt(s) <> 0 And m_lazyClsSlotOrig(s) <> 0 Then
             If m_lazyClsSlotLedgerIdx(s) >= 0 And hasSt And st.pPatches <> 0 Then
                 If WriteSlotRaw(UnsignedAdd(m_lazyClsSlotVt(s), m_lazyClsSlotOVft(s)), m_lazyClsSlotOrig(s)) Then
@@ -6473,7 +6668,7 @@ Private Function EnsureLazyClassDispatcher() As Boolean
         EmitHex "C7 42 F0 00 00 00 00 44 89 D0 C3"
         m_buf(jClsPass1) = CByte(m_pos - (jClsPass1 + 1))
 
-        EmitHex "53 56 57 48 83 EC 30 48 89 CE 48 89 D3 89 C7"
+        EmitHex "53 56 57 55 48 89 E5 48 83 EC 38 48 89 CE 48 89 D3 89 C7"
         Dim jClsVbeEb As Long: jClsVbeEb = -1
         If pEbM <> 0 Then
             EmitB2 &H48, &HB8: EmitPtr64 pEbM                   ' mov  rax, VBE7!EbMode
@@ -6486,9 +6681,9 @@ Private Function EnsureLazyClassDispatcher() As Boolean
         Dim jClsFb As Long: EmitB2 &HF, &H84: jClsFb = m_pos: EmitI32 0 ' jz .fallback
 
         ' Fast path: tail-jump directly into freshly compiled class method's real VbeGate!
-        EmitHex "48 89 F1 48 89 DA 48 83 C4 30 5F 5E 5B FF E0"
+        EmitHex "48 89 F1 48 89 DA 48 89 EC 5D 5F 5E 5B FF E0"
 
-        ' Fallback path (RAX == 0 or EbMode <> 1): invoke restored pOrigStub with COM args from [rbx + 0..]!
+        ' Fallback path (RAX == 0 or EbMode <> 1): dynamic stack alloc for any cbArgs < 0x400 (no 20-qword overflow!)
         If jClsVbeEb >= 0 Then PatchRel32 jClsVbeEb, m_pos
         PatchRel32 jClsFb
         EmitB2 &H49, &HBB: EmitPtr64 VarPtr(m_pLazyClsFbBase)
@@ -6496,7 +6691,8 @@ Private Function EnsureLazyClassDispatcher() As Boolean
         Dim jClsNullBase As Long: EmitB2 &HF, &H84: jClsNullBase = m_pos: EmitI32 0
         EmitHex "48 C1 E7 04 49 01 FB 4D 8B 13 4D 85 D2"
         Dim jClsNullOrig As Long: EmitB2 &HF, &H84: jClsNullOrig = m_pos: EmitI32 0
-        EmitHex "41 8B 43 08 48 81 EC A0 00 00 00 83 F8 04"
+        ' eax = nQwords; ecx = max(32, AlignUp(eax*8, 16)); sub rsp, rcx (preserves 16B alignment via rbp frame!)
+        EmitHex "41 8B 43 08 89 C1 C1 E1 03 83 C1 0F 83 E1 F0 83 F9 20 73 05 B9 20 00 00 00 48 29 CC 83 F8 04"
         Dim jClsLdR As Long: EmitB1 &H76: jClsLdR = m_pos: EmitB1 0
         EmitB1 &HB9: EmitI32 4
         Dim posClsCp As Long: posClsCp = m_pos
@@ -6522,28 +6718,19 @@ Private Function EnsureLazyClassDispatcher() As Boolean
         Dim jClsOkHr As Long: EmitB1 &H79: jClsOkHr = m_pos: EmitB1 0
         EmitB3 &H89, &H43, &HF0                                 ' mov  [rbx - 16], eax (deferred pass-2 rethrow)
         m_buf(jClsOkHr) = CByte(m_pos - (jClsOkHr + 1))
-        EmitHex "31 C0 48 81 C4 D0 00 00 00 5F 5E 5B C3"
+        EmitHex "31 C0 48 89 EC 5D 5F 5E 5B C3"
         Dim posClsNullRet As Long: posClsNullRet = m_pos
         PatchRel32 jClsNullBase, posClsNullRet
         PatchRel32 jClsNullOrig, posClsNullRet
-        EmitHex "31 C0 48 83 C4 30 5F 5E 5B C3"
+        EmitHex "31 C0 48 89 EC 5D 5F 5E 5B C3"
 
         Dim stD As PersistentArenaState
         MemCopy VarPtr(stD), m_pState, LenB(stD)
         If stD.pSharedGateVtbl = 0 Then
             If Not InitSharedGateVtbl(stD) Then Exit Function
         End If
-        Dim needD As Long: needD = AlignUp(m_pos, 16)
-        Dim blkD As Long: blkD = AllocateSlotInState(stD, needD)
-        If blkD < 0 Then Exit Function
-        Dim pPgD As LongPtr: pPgD = GetBlockBase(stD, blkD)
-        Dim rvaD As Long: rvaD = GetBlockUsed(stD, blkD)
-        Dim pDestD As LongPtr: pDestD = UnsignedAdd(pPgD, rvaD)
-        If Not ArenaEnsurePageWritable(pPgD) Then Exit Function
-        MemCopy pDestD, VarPtr(m_buf(0)), m_pos
-        If Not ArenaSealPageIfImmediate(pPgD, pDestD, needD) Then Exit Function
-        SetBlockUsed stD, blkD, rvaD + needD
-        MemCopy m_pState, VarPtr(stD), LenB(stD)
+        Dim pDestD As LongPtr: pDestD = ArenaPublishSealedKernel(m_buf, m_pos)
+        If pDestD = 0 Then Exit Function
         m_pLazyClsDispatch = pDestD
         m_pLazyClsVbeDispatch = UnsignedAdd(pDestD, vbeDispOff)
         EnsureLazyClassDispatcher = (m_pLazyClsDispatch <> 0 And m_pLazyClsVbeDispatch <> 0)
@@ -6709,19 +6896,8 @@ Private Function EnsureLazyClsScanKernel() As Boolean
         For ni = 0 To nJDone - 1: MemLong(VarPtr(m_buf(jDone(ni)))) = posDone - (jDone(ni) + 4): Next ni
         EmitHex "41 5F 41 5E 41 5D 41 5C 5F 5E 5B C3"
 
-        Dim stK As PersistentArenaState
-        MemCopy VarPtr(stK), m_pState, LenB(stK)
-        Dim needK As Long: needK = AlignUp(m_pos, 16)
-        Dim blkK As Long: blkK = AllocateSlotInState(stK, needK)
-        If blkK < 0 Then Exit Function
-        Dim pPgK As LongPtr: pPgK = GetBlockBase(stK, blkK)
-        Dim rvaK As Long: rvaK = GetBlockUsed(stK, blkK)
-        Dim pDestK As LongPtr: pDestK = UnsignedAdd(pPgK, rvaK)
-        If Not ArenaEnsurePageWritable(pPgK) Then Exit Function
-        MemCopy pDestK, VarPtr(m_buf(0)), m_pos
-        If Not ArenaSealPageIfImmediate(pPgK, pDestK, needK) Then Exit Function
-        SetBlockUsed stK, blkK, rvaK + needK
-        MemCopy m_pState, VarPtr(stK), LenB(stK)
+        Dim pDestK As LongPtr: pDestK = ArenaPublishSealedKernel(m_buf, m_pos)
+        If pDestK = 0 Then Exit Function
         m_pLazyClsScanKernel = pDestK
         EnsureLazyClsScanKernel = (m_pLazyClsScanKernel <> 0)
     #End If
@@ -6795,19 +6971,8 @@ Private Function EnsureLazyClsBuildKernel() As Boolean
         For diB = 0 To nJDoneB - 1: MemLong(VarPtr(m_buf(jDoneB(diB)))) = posBDone - (jDoneB(diB) + 4): Next diB
         EmitHex "4C 89 6B 48 4C 89 73 60 4C 89 BB A0 00 00 00 41 5F 41 5E 41 5D 41 5C 5F 5E 5B C3"
 
-        Dim stB As PersistentArenaState
-        MemCopy VarPtr(stB), m_pState, LenB(stB)
-        Dim needB As Long: needB = AlignUp(m_pos, 16)
-        Dim blkB As Long: blkB = AllocateSlotInState(stB, needB)
-        If blkB < 0 Then Exit Function
-        Dim pPgB As LongPtr: pPgB = GetBlockBase(stB, blkB)
-        Dim rvaB As Long: rvaB = GetBlockUsed(stB, blkB)
-        Dim pDestB As LongPtr: pDestB = UnsignedAdd(pPgB, rvaB)
-        If Not ArenaEnsurePageWritable(pPgB) Then Exit Function
-        MemCopy pDestB, VarPtr(m_buf(0)), m_pos
-        If Not ArenaSealPageIfImmediate(pPgB, pDestB, needB) Then Exit Function
-        SetBlockUsed stB, blkB, rvaB + needB
-        MemCopy m_pState, VarPtr(stB), LenB(stB)
+        Dim pDestB As LongPtr: pDestB = ArenaPublishSealedKernel(m_buf, m_pos)
+        If pDestB = 0 Then Exit Function
         m_pLazyClsBuildKernel = pDestB
         EnsureLazyClsBuildKernel = (m_pLazyClsBuildKernel <> 0)
     #End If
@@ -6844,7 +7009,7 @@ Private Function ArmProjectClassesLazyFast(ByVal uncheckedMath As Boolean, _
             m_lazyStubUsed = 0
         End If
         If m_pLazyClsMetaSlab = 0 Then
-            Dim cmSlab As LongPtr: cmSlab = VirtualAlloc(0, 1048576, MEM_COMMIT Or MEM_RESERVE, PAGE_READWRITE)
+            Dim cmSlab As LongPtr: cmSlab = VirtualAlloc(0, 1572864, MEM_COMMIT Or MEM_RESERVE, PAGE_READWRITE)
             If cmSlab = 0 Then Exit Function
             If Not AppendPtrLedger(st.pMetaBlocks, st.metaCount, st.metaCap, cmSlab) Then
                 VirtualFree cmSlab, 0, MEM_RELEASE
@@ -6852,7 +7017,7 @@ Private Function ArmProjectClassesLazyFast(ByVal uncheckedMath As Boolean, _
             End If
             st.metaSlabUsed = ARENA_BLOCK_SIZE
             m_pLazyClsMetaSlab = cmSlab
-            m_lazyClsMetaSlabCap = 1048576
+            m_lazyClsMetaSlabCap = 1572864
             m_lazyClsMetaSlabUsed = 0
         End If
         MemCopy m_pState, VarPtr(st), LenB(st)
@@ -6863,6 +7028,7 @@ Private Function ArmProjectClassesLazyFast(ByVal uncheckedMath As Boolean, _
             ReDim Preserve m_lazyCls(0 To m_lazyClsCap - 1)
         End If
         If m_lazyClsSlotCap < 6144 Then
+            Dim oldClsCap As Long: oldClsCap = m_lazyClsSlotCap
             m_lazyClsSlotCap = 6144
             ReDim Preserve m_lazyClsSlotVt(0 To m_lazyClsSlotCap - 1)
             ReDim Preserve m_lazyClsSlotOVft(0 To m_lazyClsSlotCap - 1)
@@ -6873,6 +7039,10 @@ Private Function ArmProjectClassesLazyFast(ByVal uncheckedMath As Boolean, _
             ReDim Preserve m_lazyClsSlotCbArgs(0 To m_lazyClsSlotCap - 1)
             ReDim Preserve m_lazyClsSlotLedgerIdx(0 To m_lazyClsSlotCap - 1)
             ReDim Preserve m_lazyClsSlotHits(0 To m_lazyClsSlotCap - 1)
+            Dim initLk As Long
+            For initLk = oldClsCap To m_lazyClsSlotCap - 1
+                m_lazyClsSlotLedgerIdx(initLk) = -1
+            Next initLk
         End If
 
         Dim alreadyComp As Long: alreadyComp = 0
@@ -7175,8 +7345,21 @@ Private Function ArmProjectClassesLazyFast(ByVal uncheckedMath As Boolean, _
                     Dim cEnd As Long: cEnd = cFirst + cCnt - 1
                     If cEnd >= m_lazyClsSlotCount Then cEnd = m_lazyClsSlotCount - 1
                     Dim cVt As LongPtr: cVt = m_lazyCls(actCls).pVTable
-                    Dim cProt As Long: cProt = GetSlotPageProtect(cVt) And &HFF&
-                    If canDirectLedger And (cProt = PAGE_READWRITE Or cProt = PAGE_EXECUTE_READWRITE) Then
+                    Dim cAllRw As Boolean: cAllRw = True
+                    Dim cLastPg As LongPtr: cLastPg = 0
+                    For si = cFirst To cEnd
+                        Dim pCSlot As LongPtr: pCSlot = UnsignedAdd(cVt, m_lazyClsSlotOVft(si))
+                        Dim cPg As LongPtr: cPg = pCSlot And Not CLngPtr(&HFFF&)
+                        If cPg <> cLastPg Then
+                            Dim cProt As Long: cProt = GetSlotPageProtect(pCSlot) And &HFF&
+                            If cProt <> PAGE_READWRITE And cProt <> PAGE_EXECUTE_READWRITE Then
+                                cAllRw = False
+                                Exit For
+                            End If
+                            cLastPg = cPg
+                        End If
+                    Next si
+                    If canDirectLedger And cAllRw Then
                         For si = cFirst To cEnd
                             Dim sOv As Long: sOv = m_lazyClsSlotOVft(si)
                             Dim sSt As LongPtr: sSt = m_lazyClsSlotStub(si)
@@ -7326,12 +7509,13 @@ Private Function ArmProjectClassesLazyFast(ByVal uncheckedMath As Boolean, _
                                         If VirtualQuery(pVt32, mbi32, cbMbi32) <> 0 Then
                                             Dim vProt32 As Long: vProt32 = mbi32.Protect And &HFF&
                                             If mbi32.State = &H1000& And (mbi32.Protect And &H100&) = 0 And vProt32 <> 0 And vProt32 <> 1 Then
-                                                Dim uVt32 As Long: uVt32 = pVt32 Xor &H80000000
-                                                Dim uBase32 As Long: uBase32 = mbi32.BaseAddress Xor &H80000000
-                                                Dim regRem32 As Long: regRem32 = 0
-                                                If uVt32 >= uBase32 Then regRem32 = CLng(mbi32.RegionSize) - (uVt32 - uBase32)
+                                                Dim uVt32D As Double: uVt32D = CDbl(pVt32): If uVt32D < 0# Then uVt32D = uVt32D + 4294967296#
+                                                Dim uBase32D As Double: uBase32D = CDbl(mbi32.BaseAddress): If uBase32D < 0# Then uBase32D = uBase32D + 4294967296#
+                                                Dim uSz32D As Double: uSz32D = CDbl(mbi32.RegionSize): If uSz32D < 0# Then uSz32D = uSz32D + 4294967296#
+                                                Dim regRem32D As Double: regRem32D = 0#
+                                                If uVt32D >= uBase32D Then regRem32D = uSz32D - (uVt32D - uBase32D)
                                                 Dim regMax32 As Long: regMax32 = 1024
-                                                If regRem32 < regMax32 * 4 Then regMax32 = regRem32 \ 4
+                                                If regRem32D < CDbl(regMax32) * 4# Then regMax32 = CLng(Int(regRem32D / 4#))
                                                 Dim before32 As Long: before32 = curSlot32
                                                 Dim kMax32 As Long: kMax32 = pubSl32
                                                 If kMax32 > regMax32 Then kMax32 = regMax32
@@ -7784,14 +7968,14 @@ Private Function InitWin32LazyKernels() As Boolean
     If m_pState = 0 Or m_pCanaryGateExHdr = 0 Or m_comGateOVft < 28 Then Exit Function
 
     Dim taChk32 As TYPEATTR_HDR, fdChk32 As FUNCDESC_UDT, peChk32 As PersistentVTablePatch, ctxChk32 As LazyArmCtx
-    If (VarPtr(taChk32.cFuncs) - VarPtr(taChk32)) <> &H2C Then Exit Function
-    If (VarPtr(fdChk32.invkind) - VarPtr(fdChk32)) <> &H10 Then Exit Function
-    If (VarPtr(fdChk32.elemdescFunc.tdesc.vt) - VarPtr(fdChk32)) <> &H24 Then Exit Function
-    If (VarPtr(fdChk32.wFuncFlags) - VarPtr(fdChk32)) <> &H30 Then Exit Function
+    If ((VarPtr(taChk32.cFuncs) Xor &H80000000) - (VarPtr(taChk32) Xor &H80000000)) <> &H2C Then Exit Function
+    If ((VarPtr(fdChk32.invkind) Xor &H80000000) - (VarPtr(fdChk32) Xor &H80000000)) <> &H10 Then Exit Function
+    If ((VarPtr(fdChk32.elemdescFunc.tdesc.vt) Xor &H80000000) - (VarPtr(fdChk32) Xor &H80000000)) <> &H24 Then Exit Function
+    If ((VarPtr(fdChk32.wFuncFlags) Xor &H80000000) - (VarPtr(fdChk32) Xor &H80000000)) <> &H30 Then Exit Function
     If LenB(peChk32) <> 16 Then Exit Function
-    If (VarPtr(ctxChk32.pOutProcRtmi) - VarPtr(ctxChk32)) <> &H44 Then Exit Function
-    If (VarPtr(ctxChk32.procCur) - VarPtr(ctxChk32)) <> &H60 Then Exit Function
-    If (VarPtr(ctxChk32.pRetKindLut) - VarPtr(ctxChk32)) <> &H94 Then Exit Function
+    If ((VarPtr(ctxChk32.pOutProcRtmi) Xor &H80000000) - (VarPtr(ctxChk32) Xor &H80000000)) <> &H44 Then Exit Function
+    If ((VarPtr(ctxChk32.procCur) Xor &H80000000) - (VarPtr(ctxChk32) Xor &H80000000)) <> &H60 Then Exit Function
+    If ((VarPtr(ctxChk32.pRetKindLut) Xor &H80000000) - (VarPtr(ctxChk32) Xor &H80000000)) <> &H94 Then Exit Function
 
     Static saP As PointerAccessor, saB As ByteAccessor
     If saP.sa.cDims = 0 Then
@@ -7870,9 +8054,9 @@ Private Function InitWin32LazyKernels() As Boolean
     Dim stDwords As Long: stDwords = LenB(st) \ 4
     Dim kS As Long, pStVar As LongPtr: pStVar = VarPtr(st)
     For kS = 0 To stDwords - 1
-        saP.sa.pvData = m_pState + kS * 4: saP.sa.rgsabound0.cElements = 1
+        saP.sa.pvData = UnsignedAdd(m_pState, kS * 4): saP.sa.rgsabound0.cElements = 1
         Dim dwTmp As Long: dwTmp = saP.arr(0)
-        saP.sa.pvData = pStVar + kS * 4: saP.arr(0) = dwTmp
+        saP.sa.pvData = UnsignedAdd(pStVar, kS * 4): saP.arr(0) = dwTmp
     Next kS
     saP.sa.rgsabound0.cElements = 0: saP.sa.pvData = 0
 
@@ -7882,14 +8066,16 @@ Private Function InitWin32LazyKernels() As Boolean
         Do While newMCap < st.metaCount + 8: newMCap = newMCap * 2: Loop
         Dim pNewM As LongPtr: pNewM = VirtualAlloc(0, newMCap * 4, MEM_COMMIT Or MEM_RESERVE, PAGE_READWRITE)
         If pNewM = 0 Then Exit Function
-        If st.pMetaBlocks <> 0 And st.metaCount > 0 Then
+        Dim pOldM As LongPtr: pOldM = st.pMetaBlocks
+        If pOldM <> 0 And st.metaCount > 0 Then
             For kS = 0 To st.metaCount - 1
-                saP.sa.pvData = st.pMetaBlocks + kS * 4: saP.sa.rgsabound0.cElements = 1: dwTmp = saP.arr(0)
-                saP.sa.pvData = pNewM + kS * 4: saP.arr(0) = dwTmp
+                saP.sa.pvData = UnsignedAdd(pOldM, kS * 4): saP.sa.rgsabound0.cElements = 1: dwTmp = saP.arr(0)
+                saP.sa.pvData = UnsignedAdd(pNewM, kS * 4): saP.arr(0) = dwTmp
             Next kS
             saP.sa.rgsabound0.cElements = 0: saP.sa.pvData = 0
         End If
         st.pMetaBlocks = pNewM: st.metaCap = newMCap
+        If pOldM <> 0 Then Call VirtualFree(pOldM, 0, MEM_RELEASE)
     End If
 
     ' Allocate lazy metadata/stub slabs and track in st.pMetaBlocks for VBE End/Reset cleanup
@@ -7897,14 +8083,14 @@ Private Function InitWin32LazyKernels() As Boolean
         m_lazyMetaCap = 4096
         m_pLazyMetaBase = VirtualAlloc(0, m_lazyMetaCap * 16, MEM_COMMIT Or MEM_RESERVE, PAGE_READWRITE)
         If m_pLazyMetaBase = 0 Then Exit Function
-        saP.sa.pvData = st.pMetaBlocks + st.metaCount * 4: saP.sa.rgsabound0.cElements = 1: saP.arr(0) = m_pLazyMetaBase
+        saP.sa.pvData = UnsignedAdd(st.pMetaBlocks, st.metaCount * 4): saP.sa.rgsabound0.cElements = 1: saP.arr(0) = m_pLazyMetaBase
         st.metaCount = st.metaCount + 1
     End If
     If m_pLazyClsFbBase = 0 Then
         m_lazyClsFbCap = 8192
         m_pLazyClsFbBase = VirtualAlloc(0, m_lazyClsFbCap * 8, MEM_COMMIT Or MEM_RESERVE, PAGE_READWRITE)
         If m_pLazyClsFbBase = 0 Then Exit Function
-        saP.sa.pvData = st.pMetaBlocks + st.metaCount * 4: saP.sa.rgsabound0.cElements = 1: saP.arr(0) = m_pLazyClsFbBase
+        saP.sa.pvData = UnsignedAdd(st.pMetaBlocks, st.metaCount * 4): saP.sa.rgsabound0.cElements = 1: saP.arr(0) = m_pLazyClsFbBase
         st.metaCount = st.metaCount + 1
     End If
     If m_pLazyStubBlock = 0 Then
@@ -7912,7 +8098,7 @@ Private Function InitWin32LazyKernels() As Boolean
         m_lazyStubUsed = 0
         m_pLazyStubBlock = VirtualAlloc(0, m_lazyStubCap, MEM_COMMIT Or MEM_RESERVE, PAGE_READWRITE)
         If m_pLazyStubBlock = 0 Then Exit Function
-        saP.sa.pvData = st.pMetaBlocks + st.metaCount * 4: saP.sa.rgsabound0.cElements = 1: saP.arr(0) = m_pLazyStubBlock
+        saP.sa.pvData = UnsignedAdd(st.pMetaBlocks, st.metaCount * 4): saP.sa.rgsabound0.cElements = 1: saP.arr(0) = m_pLazyStubBlock
         st.metaCount = st.metaCount + 1
     End If
     If m_pLazyMetaSlab = 0 Then
@@ -7920,14 +8106,14 @@ Private Function InitWin32LazyKernels() As Boolean
         m_lazyMetaSlabUsed = 0
         m_pLazyMetaSlab = VirtualAlloc(0, m_lazyMetaSlabCap, MEM_COMMIT Or MEM_RESERVE, PAGE_READWRITE)
         If m_pLazyMetaSlab = 0 Then Exit Function
-        saP.sa.pvData = st.pMetaBlocks + st.metaCount * 4: saP.sa.rgsabound0.cElements = 1: saP.arr(0) = m_pLazyMetaSlab
+        saP.sa.pvData = UnsignedAdd(st.pMetaBlocks, st.metaCount * 4): saP.sa.rgsabound0.cElements = 1: saP.arr(0) = m_pLazyMetaSlab
         st.metaCount = st.metaCount + 1
     End If
     Dim pGateVtbl As LongPtr: pGateVtbl = st.pSharedGateVtbl
     If pGateVtbl = 0 Then
         Dim pVtblSlab As LongPtr: pVtblSlab = VirtualAlloc(0, ARENA_BLOCK_SIZE, MEM_COMMIT Or MEM_RESERVE, PAGE_READWRITE)
         If pVtblSlab = 0 Then Exit Function
-        saP.sa.pvData = st.pMetaBlocks + st.metaCount * 4: saP.sa.rgsabound0.cElements = 1: saP.arr(0) = pVtblSlab
+        saP.sa.pvData = UnsignedAdd(st.pMetaBlocks, st.metaCount * 4): saP.sa.rgsabound0.cElements = 1: saP.arr(0) = pVtblSlab
         st.metaCount = st.metaCount + 1
         st.metaSlabUsed = 128
         pGateVtbl = pVtblSlab
@@ -7942,17 +8128,25 @@ Private Function InitWin32LazyKernels() As Boolean
         Dim newBCap As Long: newBCap = IIf(st.blockCap > 0, st.blockCap * 2, 16)
         Dim pNewBB As LongPtr: pNewBB = VirtualAlloc(0, newBCap * 4, MEM_COMMIT Or MEM_RESERVE, PAGE_READWRITE)
         Dim pNewBU As LongPtr: pNewBU = VirtualAlloc(0, newBCap * 4, MEM_COMMIT Or MEM_RESERVE, PAGE_READWRITE)
-        If pNewBB = 0 Or pNewBU = 0 Then Exit Function
-        If st.pBlockBases <> 0 And st.blockCount > 0 Then
+        If pNewBB = 0 Or pNewBU = 0 Then
+            If pNewBB <> 0 Then Call VirtualFree(pNewBB, 0, MEM_RELEASE)
+            If pNewBU <> 0 Then Call VirtualFree(pNewBU, 0, MEM_RELEASE)
+            Exit Function
+        End If
+        Dim pOldBB As LongPtr: pOldBB = st.pBlockBases
+        Dim pOldBU As LongPtr: pOldBU = st.pBlockUsed
+        If pOldBB <> 0 And st.blockCount > 0 Then
             For kS = 0 To st.blockCount - 1
-                saP.sa.pvData = st.pBlockBases + kS * 4: saP.sa.rgsabound0.cElements = 1: dwTmp = saP.arr(0)
-                saP.sa.pvData = pNewBB + kS * 4: saP.arr(0) = dwTmp
-                saP.sa.pvData = st.pBlockUsed + kS * 4: dwTmp = saP.arr(0)
-                saP.sa.pvData = pNewBU + kS * 4: saP.arr(0) = dwTmp
+                saP.sa.pvData = UnsignedAdd(pOldBB, kS * 4): saP.sa.rgsabound0.cElements = 1: dwTmp = saP.arr(0)
+                saP.sa.pvData = UnsignedAdd(pNewBB, kS * 4): saP.arr(0) = dwTmp
+                saP.sa.pvData = UnsignedAdd(pOldBU, kS * 4): dwTmp = saP.arr(0)
+                saP.sa.pvData = UnsignedAdd(pNewBU, kS * 4): saP.arr(0) = dwTmp
             Next kS
             saP.sa.rgsabound0.cElements = 0: saP.sa.pvData = 0
         End If
         st.pBlockBases = pNewBB: st.pBlockUsed = pNewBU: st.blockCap = newBCap
+        If pOldBB <> 0 Then Call VirtualFree(pOldBB, 0, MEM_RELEASE)
+        If pOldBU <> 0 Then Call VirtualFree(pOldBU, 0, MEM_RELEASE)
     End If
 
     Dim pExec As LongPtr: pExec = VirtualAlloc(0, ARENA_BLOCK_SIZE, MEM_COMMIT Or MEM_RESERVE, PAGE_READWRITE)
@@ -7960,7 +8154,10 @@ Private Function InitWin32LazyKernels() As Boolean
 
     Dim pLazyFn32 As LongPtr: pLazyFn32 = AddrOfLongPtr(AddressOf LazyCompileDispatch_Internal)
     Dim pLazyClsFn32 As LongPtr: pLazyClsFn32 = AddrOfLongPtr(AddressOf LazyCompileClassDispatch_Internal)
-    If pLazyFn32 = 0 Or pLazyClsFn32 = 0 Then Exit Function
+    If pLazyFn32 = 0 Or pLazyClsFn32 = 0 Then
+        Call VirtualFree(pExec, 0, MEM_RELEASE)
+        Exit Function
+    End If
 
     ' 4. Assemble SharedGateVtbl stubs + BasDispatcher + ClsDispatcher + ArmKernel + ActKernel directly into b()
     Dim b(0 To 2047) As Byte
@@ -7973,8 +8170,8 @@ Private Function InitWin32LazyKernels() As Boolean
     RtEmitHex b, p, "B8 01 00 00 00 C2 04 00 31 C0 C2 08 00 00 00 00 8B 44 24 04 FF 60 04"
     p = 80
     saP.sa.pvData = pGateVtbl: saP.sa.rgsabound0.cElements = 32
-    saP.arr(0) = pExec + 0: saP.arr(1) = pExec + 44: saP.arr(2) = pExec + 44: saP.arr(3) = pExec + 52
-    saP.arr(m_comGateOVft \ 4) = pExec + 60
+    saP.arr(0) = pExec: saP.arr(1) = UnsignedAdd(pExec, 44): saP.arr(2) = UnsignedAdd(pExec, 44): saP.arr(3) = UnsignedAdd(pExec, 52)
+    saP.arr(m_comGateOVft \ 4) = UnsignedAdd(pExec, 60)
     saP.sa.rgsabound0.cElements = 0: saP.sa.pvData = 0
 
     ' 4B. Win32 .bas shared lazy dispatcher (m_pLazyDispatch)
@@ -8268,7 +8465,10 @@ Private Function InitWin32LazyKernels() As Boolean
     saB.sa.rgsabound0.cElements = 0: saB.sa.pvData = 0
 
     Dim oldPExec As Long
-    If VirtualProtectApi(pExec, ARENA_BLOCK_SIZE, PAGE_EXECUTE_READ, oldPExec) = 0 Then Exit Function
+    If VirtualProtectApi(pExec, ARENA_BLOCK_SIZE, PAGE_EXECUTE_READ, oldPExec) = 0 Then
+        Call VirtualFree(pExec, 0, MEM_RELEASE)
+        Exit Function
+    End If
     Dim fcF As FastCallObj, uF As IUnknown
     fcF.pVtbl = m_pFcVtbl: fcF.isCom = 0: fcF.pTarget = m_pApiFIC: fcF.nArgs = 3
     fcF.a0 = -1&: fcF.a1 = pExec: fcF.a2 = totalSz
@@ -8278,20 +8478,20 @@ Private Function InitWin32LazyKernels() As Boolean
     Dim blkIdx As Long: blkIdx = st.blockCount
     st.blockCount = blkIdx + 1
     st.activeBlock = blkIdx
-    saP.sa.pvData = st.pBlockBases + blkIdx * 4: saP.sa.rgsabound0.cElements = 1: saP.arr(0) = pExec
+    saP.sa.pvData = UnsignedAdd(st.pBlockBases, blkIdx * 4): saP.sa.rgsabound0.cElements = 1: saP.arr(0) = pExec
     ' Mark the lazy-kernel page full so JIT publishes never flip m_pLazyDispatch's active RX page back to RW.
-    saP.sa.pvData = st.pBlockUsed + blkIdx * 4: saP.arr(0) = ARENA_BLOCK_SIZE
+    saP.sa.pvData = UnsignedAdd(st.pBlockUsed, blkIdx * 4): saP.arr(0) = ARENA_BLOCK_SIZE
     saP.sa.rgsabound0.cElements = 0: saP.sa.pvData = 0
     For kS = 0 To stDwords - 1
-        saP.sa.pvData = pStVar + kS * 4: saP.sa.rgsabound0.cElements = 1: dwTmp = saP.arr(0)
-        saP.sa.pvData = m_pState + kS * 4: saP.arr(0) = dwTmp
+        saP.sa.pvData = UnsignedAdd(pStVar, kS * 4): saP.sa.rgsabound0.cElements = 1: dwTmp = saP.arr(0)
+        saP.sa.pvData = UnsignedAdd(m_pState, kS * 4): saP.arr(0) = dwTmp
     Next kS
     saP.sa.rgsabound0.cElements = 0: saP.sa.pvData = 0
 
-    m_pLazyDispatch = pExec + offBasDisp
-    m_pLazyClsDispatch = pExec + offClsDisp
-    m_pLazyArmKernel = pExec + offArmKern
-    m_pLazyActivateKernel = pExec + actOff32
+    m_pLazyDispatch = UnsignedAdd(pExec, offBasDisp)
+    m_pLazyClsDispatch = UnsignedAdd(pExec, offClsDisp)
+    m_pLazyArmKernel = UnsignedAdd(pExec, offArmKern)
+    m_pLazyActivateKernel = UnsignedAdd(pExec, actOff32)
     InitWin32LazyKernels = True
 End Function
 
@@ -8317,15 +8517,15 @@ Private Function CompileProjectLazyWin32(ByVal uncheckedMath As Boolean, _
         m_hVbe7 = GetModuleHandleW(StrPtr("VBE7.DLL"))
         If m_hVbe7 = 0 Then m_hVbe7 = GetModuleHandleW(StrPtr("VBA6.DLL"))
         If m_hVbe7 <> 0 Then
-            saP.sa.pvData = m_hVbe7 + &H3C&: saP.sa.rgsabound0.cElements = 1
+            saP.sa.pvData = UnsignedAdd(m_hVbe7, &H3C&): saP.sa.rgsabound0.cElements = 1
             Dim peOff As Long: peOff = saP.arr(0)
-            saP.sa.pvData = m_hVbe7 + peOff + &H50&: m_vbeSize = saP.arr(0)
+            saP.sa.pvData = UnsignedAdd(m_hVbe7, peOff + &H50&): m_vbeSize = saP.arr(0)
             saP.sa.rgsabound0.cElements = 0: saP.sa.pvData = 0
             m_pEbMode = GetProcAddress(m_hVbe7, "EbMode")
             m_pVbeVarPtr = GetProcAddress(m_hVbe7, "VarPtr")
         End If
         Dim vbeLo As Long: vbeLo = m_hVbe7 Xor &H80000000
-        Dim vbeHi As Long: vbeHi = (m_hVbe7 + m_vbeSize) Xor &H80000000
+        Dim vbeHi As Long: vbeHi = UnsignedAdd(m_hVbe7, m_vbeSize) Xor &H80000000
 
         m_offExHdr = 0: m_offCbArgs = 4: m_offCbLocals = 6: m_offCbCode = 8: m_offExHdrLineTbl = &HE
         m_opBos = 0: m_opExitSub = &H13: m_opBasExitVoid = &H13
@@ -8363,13 +8563,13 @@ Private Function CompileProjectLazyWin32(ByVal uncheckedMath As Boolean, _
         If pOrig0 = 0 Then Exit Function
 
         Dim dum0 As Long: dum0 = Canary0_Probe()
-        saP.sa.pvData = pOrig0 + 1: saP.sa.rgsabound0.cElements = 1: Dim pEx0 As LongPtr: pEx0 = saP.arr(0)
+        saP.sa.pvData = UnsignedAdd(pOrig0, 1): saP.sa.rgsabound0.cElements = 1: Dim pEx0 As LongPtr: pEx0 = saP.arr(0)
         saP.sa.pvData = pEx0: m_pSelfModCtx = saP.arr(0)
-        saB.sa.pvData = pEx0 + 8: saB.sa.rgsabound0.cElements = 2
+        saB.sa.pvData = UnsignedAdd(pEx0, 8): saB.sa.rgsabound0.cElements = 2
         Dim cb0 As Long: cb0 = CLng(saB.arr(0)) + CLng(saB.arr(1)) * 256&
         m_localFrameBase = -132: m_retLocalOff4 = -4
         If cb0 >= 8 And cb0 < 4096 Then
-            saB.sa.pvData = pEx0 - cb0: saB.sa.rgsabound0.cElements = cb0
+            saB.sa.pvData = UnsignedAdd(pEx0, -cb0): saB.sa.rgsabound0.cElements = cb0
             For off0 = 0 To cb0 - 8
                 If saB.arr(off0) = &HF5 And saB.arr(off0 + 1) = &H44 And saB.arr(off0 + 2) = &H33 And saB.arr(off0 + 3) = &H22 And saB.arr(off0 + 4) = &H11 And saB.arr(off0 + 5) = &H71 Then
                     Dim loB As Long: loB = CLng(saB.arr(off0 + 6)) + CLng(saB.arr(off0 + 7)) * 256&
@@ -8392,21 +8592,21 @@ Private Function CompileProjectLazyWin32(ByVal uncheckedMath As Boolean, _
             Dim o1S As Long, o1E As Long, o2S As Long, o2E As Long, o3S As Long, o3E As Long
             If tryPass = 0 Then o1S = 4: o1E = 4: o2S = 4: o2E = 4: o3S = 8: o3E = 8 Else o1S = 4: o1E = &H24: o2S = 0: o2E = &H20: o3S = 0: o3E = &H20
             For o1 = o1S To o1E Step 4
-                saP.sa.pvData = m_pSelfModCtx + o1: saP.sa.rgsabound0.cElements = 1: Dim q1 As LongPtr: q1 = saP.arr(0)
+                saP.sa.pvData = UnsignedAdd(m_pSelfModCtx, o1): saP.sa.rgsabound0.cElements = 1: Dim q1 As LongPtr: q1 = saP.arr(0)
                 saP.sa.rgsabound0.cElements = 0: saP.sa.pvData = 0
                 If q1 <> 0 And ((q1 Xor &H80000000) < vbeLo Or (q1 Xor &H80000000) >= vbeHi) Then
                     fc.pVtbl = m_pFcVtbl: fc.isCom = 0: fc.pTarget = m_pApiVQ: fc.nArgs = 3: fc.a0 = q1: fc.a1 = VarPtr(mbi): fc.a2 = cbMbi
                     saP.sa.pvData = VarPtr(u): saP.sa.rgsabound0.cElements = 1: saP.arr(0) = VarPtr(fc): saP.sa.rgsabound0.cElements = 0: saP.sa.pvData = 0: Set u = Nothing
                     If fc.retVal <> 0 And mbi.State = &H1000& And (mbi.Protect And &H100&) = 0 And (mbi.Protect And &HFF&) > 1 Then
                         For o2 = o2S To o2E Step 4
-                            saP.sa.pvData = q1 + o2: saP.sa.rgsabound0.cElements = 1: Dim q2 As LongPtr: q2 = saP.arr(0)
+                            saP.sa.pvData = UnsignedAdd(q1, o2): saP.sa.rgsabound0.cElements = 1: Dim q2 As LongPtr: q2 = saP.arr(0)
                             saP.sa.rgsabound0.cElements = 0: saP.sa.pvData = 0
                             If q2 <> 0 And ((q2 Xor &H80000000) < vbeLo Or (q2 Xor &H80000000) >= vbeHi) Then
                                 fc.pVtbl = m_pFcVtbl: fc.isCom = 0: fc.pTarget = m_pApiVQ: fc.nArgs = 3: fc.a0 = q2: fc.a1 = VarPtr(mbi): fc.a2 = cbMbi
                                 saP.sa.pvData = VarPtr(u): saP.sa.rgsabound0.cElements = 1: saP.arr(0) = VarPtr(fc): saP.sa.rgsabound0.cElements = 0: saP.sa.pvData = 0: Set u = Nothing
                                 If fc.retVal <> 0 And mbi.State = &H1000& And (mbi.Protect And &H100&) = 0 And (mbi.Protect And &HFF&) > 1 Then
                                     For o3 = o3S To o3E Step 4
-                                        saP.sa.pvData = q2 + o3: saP.sa.rgsabound0.cElements = 1: Dim cand As LongPtr: cand = saP.arr(0)
+                                        saP.sa.pvData = UnsignedAdd(q2, o3): saP.sa.rgsabound0.cElements = 1: Dim cand As LongPtr: cand = saP.arr(0)
                                         saP.sa.rgsabound0.cElements = 0: saP.sa.pvData = 0
                                         If cand <> 0 And ((cand Xor &H80000000) < vbeLo Or (cand Xor &H80000000) >= vbeHi) Then
                                             fc.pVtbl = m_pFcVtbl: fc.isCom = 0: fc.pTarget = m_pApiVQ: fc.nArgs = 3: fc.a0 = cand: fc.a1 = VarPtr(mbi): fc.a2 = cbMbi
@@ -8439,7 +8639,7 @@ Private Function CompileProjectLazyWin32(ByVal uncheckedMath As Boolean, _
                                                                     If fc.retVal = 0 And cMemId <> -1 Then
                                                                         Dim d1 As Long, d2 As Long
                                                                         For d1 = 0 To &H140 Step 4
-                                                                            saP.sa.pvData = pTId + d1: saP.sa.rgsabound0.cElements = 1: Dim dq1 As LongPtr: dq1 = saP.arr(0)
+                                                                            saP.sa.pvData = UnsignedAdd(pTId, d1): saP.sa.rgsabound0.cElements = 1: Dim dq1 As LongPtr: dq1 = saP.arr(0)
                                                                             saP.sa.rgsabound0.cElements = 0: saP.sa.pvData = 0
                                                                             If dq1 = m_pSelfModCtx Then m_offTiDirectMod = d1: fndSelf = True
                                                                             If dq1 <> 0 And ((dq1 Xor &H80000000) < vbeLo Or (dq1 Xor &H80000000) >= vbeHi) Then
@@ -8453,7 +8653,7 @@ Private Function CompileProjectLazyWin32(ByVal uncheckedMath As Boolean, _
                                                                                     Dim remD2D As Double: remD2D = uSz0 - (uQ0 - uB0) - 4#
                                                                                     If remD2D < CDbl(maxD2) Then maxD2 = CLng(remD2D)
                                                                                     For d2 = 0 To maxD2 Step 4
-                                                                                        saP.sa.pvData = dq1 + d2: saP.sa.rgsabound0.cElements = 1
+                                                                                        saP.sa.pvData = UnsignedAdd(dq1, d2): saP.sa.rgsabound0.cElements = 1
                                                                                         If saP.arr(0) = m_pSelfModCtx Then
                                                                                             m_offTiDesc = d1: m_offDescModCtx = d2: fndSelf = True: Exit For
                                                                                         End If
@@ -8532,11 +8732,11 @@ FoundSelfTL32:
                 End If
             Next off0
             If pStC <> 0 Then
-                saP.sa.pvData = pStC + 1: saP.sa.rgsabound0.cElements = 1: Dim pExC As LongPtr: pExC = saP.arr(0)
-                saB.sa.pvData = pExC + 8: saB.sa.rgsabound0.cElements = 2
+                saP.sa.pvData = UnsignedAdd(pStC, 1): saP.sa.rgsabound0.cElements = 1: Dim pExC As LongPtr: pExC = saP.arr(0)
+                saB.sa.pvData = UnsignedAdd(pExC, 8): saB.sa.rgsabound0.cElements = 2
                 Dim cbC As Long: cbC = CLng(saB.arr(0)) + CLng(saB.arr(1)) * 256&
                 If cbC >= 8 And cbC < 4096 Then
-                    saB.sa.pvData = pExC - cbC: saB.sa.rgsabound0.cElements = cbC
+                    saB.sa.pvData = UnsignedAdd(pExC, -cbC): saB.sa.rgsabound0.cElements = cbC
                     If cIdxP = 0 Then
                         For off0 = 0 To cbC - 5
                             If saB.arr(off0) = &HD Then
@@ -8577,11 +8777,11 @@ FoundSelfTL32:
     ' 2. Obtain project ITypeLib inline from m_pSelfModCtx (exact VBA project TypeLib!)
     Dim pTLib As LongPtr: pTLib = 0
     If m_pSelfModCtx <> 0 And m_offModProj >= 0 And m_offModProj2 >= 0 And m_offProjTLib >= 0 Then
-        saP.sa.pvData = m_pSelfModCtx + m_offModProj: saP.sa.rgsabound0.cElements = 1: Dim pP1 As LongPtr: pP1 = saP.arr(0)
+        saP.sa.pvData = UnsignedAdd(m_pSelfModCtx, m_offModProj): saP.sa.rgsabound0.cElements = 1: Dim pP1 As LongPtr: pP1 = saP.arr(0)
         If pP1 <> 0 Then
-            saP.sa.pvData = pP1 + m_offModProj2: Dim pP2 As LongPtr: pP2 = saP.arr(0)
+            saP.sa.pvData = UnsignedAdd(pP1, m_offModProj2): Dim pP2 As LongPtr: pP2 = saP.arr(0)
             If pP2 <> 0 Then
-                saP.sa.pvData = pP2 + m_offProjTLib: Dim pCandTL As LongPtr: pCandTL = saP.arr(0)
+                saP.sa.pvData = UnsignedAdd(pP2, m_offProjTLib): Dim pCandTL As LongPtr: pCandTL = saP.arr(0)
                 saP.sa.rgsabound0.cElements = 0: saP.sa.pvData = 0
                 If pCandTL <> 0 Then
                     Dim iidTL2 As GUID_HDR: iidTL2.Data1 = &H20402: iidTL2.Data4(0) = &HC0: iidTL2.Data4(7) = &H46
@@ -8641,8 +8841,8 @@ FoundSelfTL32:
     Dim stDwords As Long: stDwords = LenB(st) \ 4
     Dim kS As Long, pStVar As LongPtr: pStVar = VarPtr(st)
     For kS = 0 To stDwords - 1
-        saP.sa.pvData = m_pState + kS * 4: saP.sa.rgsabound0.cElements = 1: Dim dwS As Long: dwS = saP.arr(0)
-        saP.sa.pvData = pStVar + kS * 4: saP.arr(0) = dwS
+        saP.sa.pvData = UnsignedAdd(m_pState, kS * 4): saP.sa.rgsabound0.cElements = 1: Dim dwS As Long: dwS = saP.arr(0)
+        saP.sa.pvData = UnsignedAdd(pStVar, kS * 4): saP.arr(0) = dwS
     Next kS
     saP.sa.rgsabound0.cElements = 0: saP.sa.pvData = 0
 
@@ -8708,7 +8908,7 @@ FoundSelfTL32:
             ctx.stubOff = m_lazyStubUsed: ctx.stubCap = m_lazyStubCap
             ctx.pMetaSlab = m_pLazyMetaSlab: ctx.metaOff = m_lazyMetaSlabUsed: ctx.metaCap = m_lazyMetaSlabCap
             ctx.pTplBase = VarPtr(m_lazyBridgeTpl(0)): ctx.pSkipFlags = VarPtr(skipFlags(0))
-            ctx.pIidVbeComp = VarPtr(iidVbe): ctx.pVbeBase = m_hVbe7: ctx.pVbeEnd = m_hVbe7 + m_vbeSize
+            ctx.pIidVbeComp = VarPtr(iidVbe): ctx.pVbeBase = m_hVbe7: ctx.pVbeEnd = UnsignedAdd(m_hVbe7, m_vbeSize)
             ctx.pOutProcRtmi = VarPtr(m_lazyProcRtmi(0)): ctx.pOutProcOrigEx = VarPtr(m_lazyProcOrigEx(0))
             ctx.pOutProcFakeEx = VarPtr(m_lazyProcFakeEx(0)): ctx.pOutProcMod = VarPtr(m_lazyProcMod(0))
             ctx.pOutModFirst = VarPtr(outModFirst(0)): ctx.pOutModCnt = VarPtr(outModCnt(0)): ctx.pOutModTiIdx = VarPtr(outModTiIdx(0))
@@ -8724,7 +8924,7 @@ FoundSelfTL32:
                 Call VirtualProtectApi(m_pLazyStubBlock, m_lazyStubCap, PAGE_EXECUTE_READ, dumPSt)
                 If CLng(ctx.stubOff) > m_lazyStubUsed Then
                     fc.pVtbl = m_pFcVtbl: fc.isCom = 0: fc.pTarget = m_pApiFIC: fc.nArgs = 3
-                    fc.a0 = -1&: fc.a1 = m_pLazyStubBlock + m_lazyStubUsed: fc.a2 = CLng(ctx.stubOff) - m_lazyStubUsed
+                    fc.a0 = -1&: fc.a1 = UnsignedAdd(m_pLazyStubBlock, m_lazyStubUsed): fc.a2 = CLng(ctx.stubOff) - m_lazyStubUsed
                     saP.sa.pvData = VarPtr(u): saP.sa.rgsabound0.cElements = 1: saP.arr(0) = VarPtr(fc): saP.sa.rgsabound0.cElements = 0: saP.sa.pvData = 0: Set u = Nothing
                 End If
                 m_lazyStubUsed = CLng(ctx.stubOff)
@@ -8741,15 +8941,16 @@ FoundSelfTL32:
                 Dim armedBas As Long: armedBas = m_lazyProcCount - startProc
                 If armedBas > 0 Then
                     Dim allRw As Boolean: allRw = True
-                    For mI = startMod To m_lazyModCount - 1
-                        If m_lazyMods(mI).procCount > 0 Then
+                    Dim lastRtPg32 As LongPtr: lastRtPg32 = 0
+                    For mI = startProc To m_lazyProcCount - 1
+                        Dim pRt32Chk As LongPtr: pRt32Chk = m_lazyProcRtmi(mI)
+                        Dim rtPg32 As LongPtr: rtPg32 = pRt32Chk And Not &HFFF&
+                        If rtPg32 <> lastRtPg32 Then
                             fc.pVtbl = m_pFcVtbl: fc.isCom = 0: fc.pTarget = m_pApiVQ: fc.nArgs = 3
-                            fc.a0 = m_lazyProcRtmi(m_lazyMods(mI).firstProcIdx): fc.a1 = VarPtr(mbi): fc.a2 = cbMbi
+                            fc.a0 = pRt32Chk: fc.a1 = VarPtr(mbi): fc.a2 = cbMbi
                             saP.sa.pvData = VarPtr(u): saP.sa.rgsabound0.cElements = 1: saP.arr(0) = VarPtr(fc): saP.sa.rgsabound0.cElements = 0: saP.sa.pvData = 0: Set u = Nothing
                             If (mbi.Protect And &HFF&) <> PAGE_READWRITE And (mbi.Protect And &HFF&) <> PAGE_EXECUTE_READWRITE Then allRw = False: Exit For
-                            fc.a0 = m_lazyProcRtmi(m_lazyMods(mI).firstProcIdx + m_lazyMods(mI).procCount - 1)
-                            saP.sa.pvData = VarPtr(u): saP.sa.rgsabound0.cElements = 1: saP.arr(0) = VarPtr(fc): saP.sa.rgsabound0.cElements = 0: saP.sa.pvData = 0: Set u = Nothing
-                            If (mbi.Protect And &HFF&) <> PAGE_READWRITE And (mbi.Protect And &HFF&) <> PAGE_EXECUTE_READWRITE Then allRw = False: Exit For
+                            lastRtPg32 = rtPg32
                         End If
                     Next mI
 
@@ -8759,14 +8960,16 @@ FoundSelfTL32:
                         Do While newPCap < st.patchCount + armedBas: newPCap = newPCap * 2: Loop
                         Dim pNewP As LongPtr: pNewP = VirtualAlloc(0, newPCap * 16, MEM_COMMIT Or MEM_RESERVE, PAGE_READWRITE)
                         If pNewP <> 0 Then
-                            If st.pPatches <> 0 And st.patchCount > 0 Then
+                            Dim pOldP1 As LongPtr: pOldP1 = st.pPatches
+                            If pOldP1 <> 0 And st.patchCount > 0 Then
                                 For kS = 0 To st.patchCount * 4 - 1
-                                    saP.sa.pvData = st.pPatches + kS * 4: saP.sa.rgsabound0.cElements = 1: dwS = saP.arr(0)
-                                    saP.sa.pvData = pNewP + kS * 4: saP.arr(0) = dwS
+                                    saP.sa.pvData = UnsignedAdd(pOldP1, kS * 4): saP.sa.rgsabound0.cElements = 1: dwS = saP.arr(0)
+                                    saP.sa.pvData = UnsignedAdd(pNewP, kS * 4): saP.arr(0) = dwS
                                 Next kS
                                 saP.sa.rgsabound0.cElements = 0: saP.sa.pvData = 0
                             End If
                             st.pPatches = pNewP: st.patchCap = newPCap
+                            If pOldP1 <> 0 Then Call VirtualFree(pOldP1, 0, MEM_RELEASE)
                         End If
                     End If
 
@@ -8778,7 +8981,7 @@ FoundSelfTL32:
                         act.pOrigArr = VarPtr(m_lazyProcOrigEx(startProc))
                         act.pFakeArr = VarPtr(m_lazyProcFakeEx(startProc))
                         act.pLedgerIdxArr = VarPtr(m_lazyProcLedgerIdx(startProc))
-                        act.pPatchesBase = st.pPatches + basePIdx * 16
+                        act.pPatchesBase = UnsignedAdd(st.pPatches, basePIdx * 16)
                         act.count = armedBas: act.offExHdr = 0: act.basePatchIdx = basePIdx
                         fc.pVtbl = m_pFcVtbl: fc.isCom = 0: fc.pTarget = m_pLazyActivateKernel: fc.nArgs = 1: fc.a0 = VarPtr(act)
                         saP.sa.pvData = VarPtr(u): saP.sa.rgsabound0.cElements = 1: saP.arr(0) = VarPtr(fc): saP.sa.rgsabound0.cElements = 0: saP.sa.pvData = 0: Set u = Nothing
@@ -8815,7 +9018,7 @@ FoundSelfTL32:
         Dim curSlot As Long: curSlot = startSlot
         Dim filterApp As Boolean: filterApp = Not (includeClasses And includeDocuments)
         Dim vbeLoC As Long: vbeLoC = m_hVbe7 Xor &H80000000
-        Dim vbeHiC As Long: vbeHiC = (m_hVbe7 + m_vbeSize) Xor &H80000000
+        Dim vbeHiC As Long: vbeHiC = UnsignedAdd(m_hVbe7, m_vbeSize) Xor &H80000000
 
         Dim ci As Long
         For ci = 0 To m_enumClsCount - 1
@@ -8866,13 +9069,13 @@ FoundSelfTL32:
                             If wantC Then
                                 Dim pMod As LongPtr: pMod = 0
                                 If m_offTiDesc >= 0 And m_offDescModCtx >= 0 Then
-                                    saP.sa.pvData = pTI + m_offTiDesc: saP.sa.rgsabound0.cElements = 1: Dim pDesc As LongPtr: pDesc = saP.arr(0)
+                                    saP.sa.pvData = UnsignedAdd(pTI, m_offTiDesc): saP.sa.rgsabound0.cElements = 1: Dim pDesc As LongPtr: pDesc = saP.arr(0)
                                     If pDesc <> 0 And ((pDesc Xor &H80000000) < vbeLoC Or (pDesc Xor &H80000000) >= vbeHiC) Then
-                                        saP.sa.pvData = pDesc + m_offDescModCtx: pMod = saP.arr(0)
+                                        saP.sa.pvData = UnsignedAdd(pDesc, m_offDescModCtx): pMod = saP.arr(0)
                                     End If
                                 End If
                                 If pMod = 0 And m_offTiDirectMod >= 0 Then
-                                    saP.sa.pvData = pTI + m_offTiDirectMod: saP.sa.rgsabound0.cElements = 1: pMod = saP.arr(0)
+                                    saP.sa.pvData = UnsignedAdd(pTI, m_offTiDirectMod): saP.sa.rgsabound0.cElements = 1: pMod = saP.arr(0)
                                 End If
                                 saP.sa.rgsabound0.cElements = 0: saP.sa.pvData = 0
 
@@ -8884,12 +9087,12 @@ FoundSelfTL32:
                                     For odPass = 0 To 1
                                         If m_offModClsVtbl < 0 Then
                                             ' Fast-path probe standard Win32 offset &H6C (bias 12 / 0) before full scan!
-                                            saP.sa.pvData = pMod + &H6C&: saP.sa.rgsabound0.cElements = 1: Dim candV0 As LongPtr: candV0 = saP.arr(0)
+                                            saP.sa.pvData = UnsignedAdd(pMod, &H6C&): saP.sa.rgsabound0.cElements = 1: Dim candV0 As LongPtr: candV0 = saP.arr(0)
                                             saP.sa.rgsabound0.cElements = 0: saP.sa.pvData = 0
                                             If candV0 <> 0 And ((candV0 Xor &H80000000) < vbeLoC Or (candV0 Xor &H80000000) >= vbeHiC) Then
                                                 Dim bTry As Long
                                                 For bTry = 12 To 0 Step -12
-                                                    Dim candV As LongPtr: candV = candV0 + bTry
+                                                    Dim candV As LongPtr: candV = UnsignedAdd(candV0, bTry)
                                                     fc.pVtbl = m_pFcVtbl: fc.isCom = 0: fc.pTarget = m_pApiVQ: fc.nArgs = 3: fc.a0 = candV: fc.a1 = VarPtr(mbi): fc.a2 = cbMbi
                                                     saP.sa.pvData = VarPtr(u): saP.sa.rgsabound0.cElements = 1: saP.arr(0) = VarPtr(fc): saP.sa.rgsabound0.cElements = 0: saP.sa.pvData = 0: Set u = Nothing
                                                     If fc.retVal <> 0 And mbi.State = &H1000& And (mbi.Protect And &H100&) = 0 And (mbi.Protect And &HFF&) > 1 Then
@@ -8901,7 +9104,7 @@ FoundSelfTL32:
                                                         Dim remP1 As Double: remP1 = Int((uSz1 - (uVp1 - uBp1)) / 4#) - 1#
                                                         If CDbl(maxP) > remP1 Then maxP = CLng(remP1)
                                                         For slP = maxP To 7 Step -1
-                                                            saP.sa.pvData = candV + slP * 4: saP.sa.rgsabound0.cElements = 1: Dim pSP As LongPtr: pSP = saP.arr(0)
+                                                            saP.sa.pvData = UnsignedAdd(candV, slP * 4): saP.sa.rgsabound0.cElements = 1: Dim pSP As LongPtr: pSP = saP.arr(0)
                                                             saP.sa.rgsabound0.cElements = 0: saP.sa.pvData = 0
                                                             If pSP <> 0 And ((pSP Xor &H80000000) >= (&H10000& Xor &H80000000)) And ((pSP Xor &H80000000) < vbeLoC Or (pSP Xor &H80000000) >= vbeHiC) Then
                                                                 fc.pVtbl = m_pFcVtbl: fc.isCom = 0: fc.pTarget = m_pApiVQ: fc.nArgs = 3: fc.a0 = pSP: fc.a1 = VarPtr(mbi): fc.a2 = cbMbi
@@ -8909,7 +9112,7 @@ FoundSelfTL32:
                                                                 If fc.retVal <> 0 And mbi.State = &H1000& And (mbi.Protect And &H100&) = 0 And (mbi.Protect And &HFF&) > 1 Then
                                                                     saB.sa.pvData = pSP: saB.sa.rgsabound0.cElements = 13
                                                                     If saB.arr(0) = &H33 And saB.arr(1) = &HC0 And saB.arr(2) = &HBA And saB.arr(7) = &H68 And saB.arr(12) = &HC3 Then
-                                                                        saP.sa.pvData = pSP + 3: saP.sa.rgsabound0.cElements = 1: Dim pExP As LongPtr: pExP = saP.arr(0)
+                                                                        saP.sa.pvData = UnsignedAdd(pSP, 3): saP.sa.rgsabound0.cElements = 1: Dim pExP As LongPtr: pExP = saP.arr(0)
                                                                         If pExP <> 0 Then
                                                                             saP.sa.pvData = pExP
                                                                             If saP.arr(0) = pMod Then m_offModClsVtbl = &H6C&: m_offClsVtblBias = bTry: Exit For
@@ -8925,9 +9128,9 @@ FoundSelfTL32:
                                             End If
                                         End If
                                         If m_offModClsVtbl >= 0 Then
-                                            saP.sa.pvData = pMod + m_offModClsVtbl: saP.sa.rgsabound0.cElements = 1: pVB = saP.arr(0)
+                                            saP.sa.pvData = UnsignedAdd(pMod, m_offModClsVtbl): saP.sa.rgsabound0.cElements = 1: pVB = saP.arr(0)
                                             saP.sa.rgsabound0.cElements = 0: saP.sa.pvData = 0
-                                            If pVB <> 0 And ((pVB Xor &H80000000) < vbeLoC Or (pVB Xor &H80000000) >= vbeHiC) Then pVt = pVB + m_offClsVtblBias: Exit For
+                                            If pVB <> 0 And ((pVB Xor &H80000000) < vbeLoC Or (pVB Xor &H80000000) >= vbeHiC) Then pVt = UnsignedAdd(pVB, m_offClsVtblBias): Exit For
                                         End If
                                         If odPass = 0 Then
                                             didOd = True
@@ -8943,9 +9146,9 @@ FoundSelfTL32:
                                         ElseIf m_offModClsVtbl < 0 Then
                                             CalibrateClassOffsetsFromModCtx pMod, pTI
                                             If m_offModClsVtbl >= 0 Then
-                                                saP.sa.pvData = pMod + m_offModClsVtbl: saP.sa.rgsabound0.cElements = 1: pVB = saP.arr(0)
+                                                saP.sa.pvData = UnsignedAdd(pMod, m_offModClsVtbl): saP.sa.rgsabound0.cElements = 1: pVB = saP.arr(0)
                                                 saP.sa.rgsabound0.cElements = 0: saP.sa.pvData = 0
-                                                If pVB <> 0 And ((pVB Xor &H80000000) < vbeLoC Or (pVB Xor &H80000000) >= vbeHiC) Then pVt = pVB + m_offClsVtblBias
+                                                If pVB <> 0 And ((pVB Xor &H80000000) < vbeLoC Or (pVB Xor &H80000000) >= vbeHiC) Then pVt = UnsignedAdd(pVB, m_offClsVtblBias)
                                             End If
                                         End If
                                     Next odPass
@@ -8967,7 +9170,7 @@ FoundSelfTL32:
                                         ' Public slots 7..kMax-1
                                         For sl = 7 To kMax - 1
                                             If curSlot >= m_lazyClsSlotCap Then Exit For
-                                            saP.sa.pvData = pVt + sl * 4: saP.sa.rgsabound0.cElements = 1: Dim pS As LongPtr: pS = saP.arr(0)
+                                            saP.sa.pvData = UnsignedAdd(pVt, sl * 4): saP.sa.rgsabound0.cElements = 1: Dim pS As LongPtr: pS = saP.arr(0)
                                             saP.sa.rgsabound0.cElements = 0: saP.sa.pvData = 0
                                             If pS <> 0 And ((pS Xor &H80000000) >= (&H10000& Xor &H80000000)) And ((pS Xor &H80000000) < vbeLoC Or (pS Xor &H80000000) >= vbeHiC) Then
                                                 Dim pgS As LongPtr: pgS = pS And Not &HFFF&
@@ -8982,7 +9185,7 @@ FoundSelfTL32:
                                                     Dim uPs1 As Double: uPs1 = CDbl(pS): If uPs1 < 0# Then uPs1 = uPs1 + 4294967296#
                                                     Dim uSzs1 As Double: uSzs1 = CDbl(mbi.RegionSize): If uSzs1 < 0# Then uSzs1 = uSzs1 + 4294967296#
                                                     If okStP And (uSzs1 - (uPs1 - uBs1)) < 13# Then
-                                                        fc.a0 = ((pS Xor &H80000000) + 12&) Xor &H80000000
+                                                        fc.a0 = UnsignedAdd(pS, 12&)
                                                         saP.sa.pvData = VarPtr(u): saP.sa.rgsabound0.cElements = 1: saP.arr(0) = VarPtr(fc): saP.sa.rgsabound0.cElements = 0: saP.sa.pvData = 0: Set u = Nothing
                                                         okStP = (fc.retVal <> 0 And mbi.State = &H1000& And (mbi.Protect And &H100&) = 0 And (mbi.Protect And &HFF&) > 1)
                                                     ElseIf okStP And ((pS And &HFFF&) <= &HFF0&) Then
@@ -8992,15 +9195,15 @@ FoundSelfTL32:
                                                 If okStP Then
                                                     saB.sa.pvData = pS: saB.sa.rgsabound0.cElements = 13
                                                     If saB.arr(0) = &H33 And saB.arr(1) = &HC0 And saB.arr(2) = &HBA And saB.arr(7) = &H68 And saB.arr(12) = &HC3 Then
-                                                        saP.sa.pvData = pS + 3: saP.sa.rgsabound0.cElements = 1: Dim pExS As LongPtr: pExS = saP.arr(0)
+                                                        saP.sa.pvData = UnsignedAdd(pS, 3): saP.sa.rgsabound0.cElements = 1: Dim pExS As LongPtr: pExS = saP.arr(0)
                                                         If pExS <> 0 And ((pExS Xor &H80000000) < vbeLoC Or (pExS Xor &H80000000) >= vbeHiC) Then
                                                             saP.sa.pvData = pExS
                                                             If saP.arr(0) = pMod Then
-                                                                saB.sa.pvData = pExS + 4: saB.sa.rgsabound0.cElements = 2
+                                                                saB.sa.pvData = UnsignedAdd(pExS, 4): saB.sa.rgsabound0.cElements = 2
                                                                 Dim cbAS As Long: cbAS = CLng(saB.arr(0)) + CLng(saB.arr(1)) * 256&
                                                                 If cbAS < &H400& Then
                                                                     m_lazyClsSlotVt(curSlot) = pVt: m_lazyClsSlotOVft(curSlot) = sl * 4
-                                                                    m_lazyClsSlotOrig(curSlot) = pS: m_lazyClsSlotRtmi(curSlot) = pS + 3
+                                                                    m_lazyClsSlotOrig(curSlot) = pS: m_lazyClsSlotRtmi(curSlot) = UnsignedAdd(pS, 3)
                                                                     m_lazyClsSlotCls(curSlot) = m_lazyClsCount: m_lazyClsSlotCbArgs(curSlot) = cbAS
                                                                     m_lazyClsSlotLedgerIdx(curSlot) = -1: curSlot = curSlot + 1
                                                                 End If
@@ -9017,7 +9220,7 @@ FoundSelfTL32:
                                         If trE >= regMax Then trE = regMax - 1
                                         For sl = trS To trE
                                             If curSlot >= m_lazyClsSlotCap Then Exit For
-                                            saP.sa.pvData = pVt + sl * 4: saP.sa.rgsabound0.cElements = 1: pS = saP.arr(0)
+                                            saP.sa.pvData = UnsignedAdd(pVt, sl * 4): saP.sa.rgsabound0.cElements = 1: pS = saP.arr(0)
                                             saP.sa.rgsabound0.cElements = 0: saP.sa.pvData = 0
                                             If pS = 0 Or ((pS Xor &H80000000) < (&H10000& Xor &H80000000)) Or ((pS Xor &H80000000) >= vbeLoC And (pS Xor &H80000000) < vbeHiC) Then Exit For
                                             pgS = pS And Not &HFFF&
@@ -9031,7 +9234,7 @@ FoundSelfTL32:
                                                 Dim uPs2 As Double: uPs2 = CDbl(pS): If uPs2 < 0# Then uPs2 = uPs2 + 4294967296#
                                                 Dim uSzs2 As Double: uSzs2 = CDbl(mbi.RegionSize): If uSzs2 < 0# Then uSzs2 = uSzs2 + 4294967296#
                                                 If okStP And (uSzs2 - (uPs2 - uBs2)) < 13# Then
-                                                    fc.a0 = ((pS Xor &H80000000) + 12&) Xor &H80000000
+                                                    fc.a0 = UnsignedAdd(pS, 12&)
                                                     saP.sa.pvData = VarPtr(u): saP.sa.rgsabound0.cElements = 1: saP.arr(0) = VarPtr(fc): saP.sa.rgsabound0.cElements = 0: saP.sa.pvData = 0: Set u = Nothing
                                                     okStP = (fc.retVal <> 0 And mbi.State = &H1000& And (mbi.Protect And &H100&) = 0 And (mbi.Protect And &HFF&) > 1)
                                                 ElseIf okStP And ((pS And &HFFF&) <= &HFF0&) Then
@@ -9043,17 +9246,17 @@ FoundSelfTL32:
                                             Dim isClsSt As Boolean: isClsSt = (saB.arr(0) = &H33 And saB.arr(1) = &HC0 And saB.arr(2) = &HBA And saB.arr(7) = &H68 And saB.arr(12) = &HC3)
                                             saB.sa.rgsabound0.cElements = 0: saB.sa.pvData = 0
                                             If Not isClsSt Then Exit For
-                                            saP.sa.pvData = pS + 3: saP.sa.rgsabound0.cElements = 1: pExS = saP.arr(0)
+                                            saP.sa.pvData = UnsignedAdd(pS, 3): saP.sa.rgsabound0.cElements = 1: pExS = saP.arr(0)
                                             If pExS = 0 Or ((pExS Xor &H80000000) >= vbeLoC And (pExS Xor &H80000000) < vbeHiC) Then saP.sa.rgsabound0.cElements = 0: saP.sa.pvData = 0: Exit For
                                             saP.sa.pvData = pExS: Dim exMod As LongPtr: exMod = saP.arr(0)
                                             saP.sa.rgsabound0.cElements = 0: saP.sa.pvData = 0
                                             If exMod <> pMod Then Exit For
-                                            saB.sa.pvData = pExS + 4: saB.sa.rgsabound0.cElements = 2
+                                            saB.sa.pvData = UnsignedAdd(pExS, 4): saB.sa.rgsabound0.cElements = 2
                                             cbAS = CLng(saB.arr(0)) + CLng(saB.arr(1)) * 256&
                                             saB.sa.rgsabound0.cElements = 0: saB.sa.pvData = 0
                                             If cbAS < &H400& Then
                                                 m_lazyClsSlotVt(curSlot) = pVt: m_lazyClsSlotOVft(curSlot) = sl * 4
-                                                m_lazyClsSlotOrig(curSlot) = pS: m_lazyClsSlotRtmi(curSlot) = pS + 3
+                                                m_lazyClsSlotOrig(curSlot) = pS: m_lazyClsSlotRtmi(curSlot) = UnsignedAdd(pS, 3)
                                                 m_lazyClsSlotCls(curSlot) = m_lazyClsCount: m_lazyClsSlotCbArgs(curSlot) = cbAS
                                                 m_lazyClsSlotLedgerIdx(curSlot) = -1: curSlot = curSlot + 1
                                             End If
@@ -9085,14 +9288,14 @@ FoundSelfTL32:
                 Dim bi As Long
                 For bi = startSlot To curSlot - 1
                     If stOffC + 16 > m_lazyStubCap Then Exit For
-                    Dim pStC2 As LongPtr: pStC2 = m_pLazyStubBlock + stOffC
+                    Dim pStC2 As LongPtr: pStC2 = UnsignedAdd(m_pLazyStubBlock, stOffC)
                     saB.sa.pvData = pStC2: saB.sa.rgsabound0.cElements = 12
                     saB.arr(0) = &HB8: saB.arr(5) = &HB9: saB.arr(10) = &HFF: saB.arr(11) = &HE1
                     saB.sa.rgsabound0.cElements = 0: saB.sa.pvData = 0
-                    saP.sa.pvData = pStC2 + 1: saP.sa.rgsabound0.cElements = 1: saP.arr(0) = bi
-                    saP.sa.pvData = pStC2 + 6: saP.arr(0) = m_pLazyClsDispatch
-                    saP.sa.pvData = m_pLazyClsFbBase + bi * 8: saP.arr(0) = m_lazyClsSlotOrig(bi)
-                    saP.sa.pvData = m_pLazyClsFbBase + bi * 8 + 4: saP.arr(0) = 0
+                    saP.sa.pvData = UnsignedAdd(pStC2, 1): saP.sa.rgsabound0.cElements = 1: saP.arr(0) = bi
+                    saP.sa.pvData = UnsignedAdd(pStC2, 6): saP.arr(0) = m_pLazyClsDispatch
+                    saP.sa.pvData = UnsignedAdd(m_pLazyClsFbBase, bi * 8): saP.arr(0) = m_lazyClsSlotOrig(bi)
+                    saP.sa.pvData = UnsignedAdd(m_pLazyClsFbBase, bi * 8 + 4): saP.arr(0) = 0
                     saP.sa.rgsabound0.cElements = 0: saP.sa.pvData = 0
                     m_lazyClsSlotStub(bi) = pStC2
                     stOffC = stOffC + 16: builtC = builtC + 1
@@ -9100,7 +9303,7 @@ FoundSelfTL32:
                 Call VirtualProtectApi(m_pLazyStubBlock, m_lazyStubCap, PAGE_EXECUTE_READ, dumPSt)
                 If stOffC > startStubC Then
                     fc.pVtbl = m_pFcVtbl: fc.isCom = 0: fc.pTarget = m_pApiFIC: fc.nArgs = 3
-                    fc.a0 = -1&: fc.a1 = m_pLazyStubBlock + startStubC: fc.a2 = stOffC - startStubC
+                    fc.a0 = -1&: fc.a1 = UnsignedAdd(m_pLazyStubBlock, startStubC): fc.a2 = stOffC - startStubC
                     saP.sa.pvData = VarPtr(u): saP.sa.rgsabound0.cElements = 1: saP.arr(0) = VarPtr(fc): saP.sa.rgsabound0.cElements = 0: saP.sa.pvData = 0: Set u = Nothing
                 End If
                 m_lazyStubUsed = stOffC: m_lazyClsSlotCount = startSlot + builtC
@@ -9111,14 +9314,16 @@ FoundSelfTL32:
                     Do While newPCap < st.patchCount + builtC: newPCap = newPCap * 2: Loop
                     pNewP = VirtualAlloc(0, newPCap * 16, MEM_COMMIT Or MEM_RESERVE, PAGE_READWRITE)
                     If pNewP <> 0 Then
-                        If st.pPatches <> 0 And st.patchCount > 0 Then
+                        Dim pOldP2 As LongPtr: pOldP2 = st.pPatches
+                        If pOldP2 <> 0 And st.patchCount > 0 Then
                             For kS = 0 To st.patchCount * 4 - 1
-                                saP.sa.pvData = st.pPatches + kS * 4: saP.sa.rgsabound0.cElements = 1: dwS = saP.arr(0)
-                                saP.sa.pvData = pNewP + kS * 4: saP.arr(0) = dwS
+                                saP.sa.pvData = UnsignedAdd(pOldP2, kS * 4): saP.sa.rgsabound0.cElements = 1: dwS = saP.arr(0)
+                                saP.sa.pvData = UnsignedAdd(pNewP, kS * 4): saP.arr(0) = dwS
                             Next kS
                             saP.sa.rgsabound0.cElements = 0: saP.sa.pvData = 0
                         End If
                         st.pPatches = pNewP: st.patchCap = newPCap
+                        If pOldP2 <> 0 Then Call VirtualFree(pOldP2, 0, MEM_RELEASE)
                     End If
                 End If
 
@@ -9132,16 +9337,26 @@ FoundSelfTL32:
                         Dim cE As Long: cE = cF + cN - 1
                         If cE >= m_lazyClsSlotCount Then cE = m_lazyClsSlotCount - 1
                         Dim cVtP As LongPtr: cVtP = m_lazyCls(actC).pVTable
-                        fc.pVtbl = m_pFcVtbl: fc.isCom = 0: fc.pTarget = m_pApiVQ: fc.nArgs = 3: fc.a0 = cVtP: fc.a1 = VarPtr(mbi): fc.a2 = cbMbi
-                        saP.sa.pvData = VarPtr(u): saP.sa.rgsabound0.cElements = 1: saP.arr(0) = VarPtr(fc): saP.sa.rgsabound0.cElements = 0: saP.sa.pvData = 0: Set u = Nothing
-                        Dim vtPr As Long: vtPr = mbi.Protect And &HFF&
-                        If canDir And (vtPr = PAGE_READWRITE Or vtPr = PAGE_EXECUTE_READWRITE) Then
+                        Dim vtAllRw32 As Boolean: vtAllRw32 = True
+                        Dim lastVtPg32 As LongPtr: lastVtPg32 = 0
+                        For si = cF To cE
+                            Dim pSlot32 As LongPtr: pSlot32 = UnsignedAdd(cVtP, m_lazyClsSlotOVft(si))
+                            Dim vtPg32 As LongPtr: vtPg32 = pSlot32 And Not &HFFF&
+                            If vtPg32 <> lastVtPg32 Then
+                                fc.pVtbl = m_pFcVtbl: fc.isCom = 0: fc.pTarget = m_pApiVQ: fc.nArgs = 3: fc.a0 = pSlot32: fc.a1 = VarPtr(mbi): fc.a2 = cbMbi
+                                saP.sa.pvData = VarPtr(u): saP.sa.rgsabound0.cElements = 1: saP.arr(0) = VarPtr(fc): saP.sa.rgsabound0.cElements = 0: saP.sa.pvData = 0: Set u = Nothing
+                                Dim vtPr As Long: vtPr = mbi.Protect And &HFF&
+                                If vtPr <> PAGE_READWRITE And vtPr <> PAGE_EXECUTE_READWRITE Then vtAllRw32 = False: Exit For
+                                lastVtPg32 = vtPg32
+                            End If
+                        Next si
+                        If canDir And vtAllRw32 Then
                             For si = cF To cE
                                 Dim sOv As Long: sOv = m_lazyClsSlotOVft(si)
                                 Dim sSt As LongPtr: sSt = m_lazyClsSlotStub(si)
                                 Dim sOr As LongPtr: sOr = m_lazyClsSlotOrig(si)
-                                saP.sa.pvData = cVtP + sOv: saP.sa.rgsabound0.cElements = 1: saP.arr(0) = sSt
-                                saP.sa.pvData = st.pPatches + curP * 16: saP.sa.rgsabound0.cElements = 4
+                                saP.sa.pvData = UnsignedAdd(cVtP, sOv): saP.sa.rgsabound0.cElements = 1: saP.arr(0) = sSt
+                                saP.sa.pvData = UnsignedAdd(st.pPatches, curP * 16): saP.sa.rgsabound0.cElements = 4
                                 saP.arr(0) = cVtP: saP.arr(1) = sOv: saP.arr(2) = sSt: saP.arr(3) = sOr
                                 m_lazyClsSlotLedgerIdx(si) = curP: curP = curP + 1: totalComp = totalComp + 1
                             Next si
@@ -9160,8 +9375,8 @@ FoundSelfTL32:
 
     ' Write updated PersistentArenaState back to m_pState
     For kS = 0 To stDwords - 1
-        saP.sa.pvData = pStVar + kS * 4: saP.sa.rgsabound0.cElements = 1: dwS = saP.arr(0)
-        saP.sa.pvData = m_pState + kS * 4: saP.arr(0) = dwS
+        saP.sa.pvData = UnsignedAdd(pStVar, kS * 4): saP.sa.rgsabound0.cElements = 1: dwS = saP.arr(0)
+        saP.sa.pvData = UnsignedAdd(m_pState, kS * 4): saP.arr(0) = dwS
     Next kS
     saP.sa.rgsabound0.cElements = 0: saP.sa.pvData = 0
 
@@ -9295,23 +9510,14 @@ Private Function EnsureLazyDispatcher() As Boolean
         PatchRel32 jBasNullOrig, posBasNullRet
         EmitHex "31 C0 48 83 C4 30 5F 5E 5B C3"
 
-        ' Publish pSharedLazyDispatch into W^X-sealed executable arena!
+        ' Publish pSharedLazyDispatch onto a dedicated permanently-RX page (never flipped RW while on stack!)
         Dim st As PersistentArenaState
         MemCopy VarPtr(st), m_pState, LenB(st)
         If st.pSharedGateVtbl = 0 Then
             If Not InitSharedGateVtbl(st) Then Exit Function
         End If
-        Dim needDisp As Long: needDisp = AlignUp(m_pos, 16)
-        Dim blkIdx As Long: blkIdx = AllocateSlotInState(st, needDisp)
-        If blkIdx < 0 Then Exit Function
-        Dim pPg As LongPtr: pPg = GetBlockBase(st, blkIdx)
-        Dim rva As Long: rva = GetBlockUsed(st, blkIdx)
-        Dim pDest As LongPtr: pDest = UnsignedAdd(pPg, rva)
-        If Not ArenaEnsurePageWritable(pPg) Then Exit Function
-        MemCopy pDest, VarPtr(m_buf(0)), m_pos
-        If Not ArenaSealPageIfImmediate(pPg, pDest, needDisp) Then Exit Function
-        SetBlockUsed st, blkIdx, rva + needDisp
-        MemCopy m_pState, VarPtr(st), LenB(st)
+        Dim pDest As LongPtr: pDest = ArenaPublishSealedKernel(m_buf, m_pos)
+        If pDest = 0 Then Exit Function
 
         m_pLazyDispatch = pDest
         BuildLazyBridgeTemplate
@@ -9670,19 +9876,8 @@ Private Function EnsureLazyArmKernel() As Boolean
         EmitB2 &H75, CByte((posActLoop - (m_pos + 2)) And &HFF&)
         PatchRel8 jActDone: EmitHex "5F 5E 5D 5B C3"
 
-        Dim st As PersistentArenaState
-        MemCopy VarPtr(st), m_pState, LenB(st)
-        Dim needSz As Long: needSz = (m_pos + 15) And Not 15
-        Dim blkIdx As Long: blkIdx = AllocateSlotInState(st, needSz)
-        If blkIdx < 0 Then Exit Function
-        Dim pPg As LongPtr: pPg = GetBlockBase(st, blkIdx)
-        Dim rva As Long: rva = GetBlockUsed(st, blkIdx)
-        Dim pDest As LongPtr: pDest = UnsignedAdd(pPg, rva)
-        If Not ArenaEnsurePageWritable(pPg) Then Exit Function
-        MemCopy pDest, VarPtr(m_buf(0)), m_pos
-        If Not ArenaSealPageIfImmediate(pPg, pDest, needSz) Then Exit Function
-        SetBlockUsed st, blkIdx, rva + needSz
-        MemCopy m_pState, VarPtr(st), LenB(st)
+        Dim pDest As LongPtr: pDest = ArenaPublishSealedKernel(m_buf, m_pos)
+        If pDest = 0 Then Exit Function
 
         m_pLazyArmKernel = pDest
         m_pLazyActivateKernel = UnsignedAdd(pDest, actOff)
@@ -9878,22 +10073,22 @@ Private Function ArmProjectBasModulesLazyFast(ByVal uncheckedMath As Boolean, _
 
         Dim armedNow As Long: armedNow = newProcCnt - startProc
         If armedNow > 0 Then
-            ' Fast bulk native activation + VBE-Reset ledger append!
+            ' Fast bulk native activation + VBE-Reset ledger append! Verify every distinct 4KB page is writable!
             Dim allDirectRw As Boolean: allDirectRw = True
-            #If Win64 Then
-                Dim firstProt As Long: firstProt = GetSlotPageProtect(UnsignedAdd(m_lazyProcRtmi(startProc), m_offExHdr)) And &HFF&
-                allDirectRw = (firstProt = PAGE_READWRITE Or firstProt = PAGE_EXECUTE_READWRITE)
-            #Else
-                Dim chkMi As Long
-                For chkMi = startMod To newModCnt - 1
-                    If m_lazyMods(chkMi).procCount > 0 Then
-                        Dim fp1 As Long: fp1 = GetSlotPageProtect(m_lazyProcRtmi(m_lazyMods(chkMi).firstProcIdx)) And &HFF&
-                        If fp1 <> PAGE_READWRITE And fp1 <> PAGE_EXECUTE_READWRITE Then allDirectRw = False: Exit For
-                        Dim fp2 As Long: fp2 = GetSlotPageProtect(m_lazyProcRtmi(m_lazyMods(chkMi).firstProcIdx + m_lazyMods(chkMi).procCount - 1)) And &HFF&
-                        If fp2 <> PAGE_READWRITE And fp2 <> PAGE_EXECUTE_READWRITE Then allDirectRw = False: Exit For
+            Dim lastBasPg As LongPtr: lastBasPg = 0
+            Dim chkPi As Long
+            For chkPi = startProc To newProcCnt - 1
+                Dim pRtChk As LongPtr: pRtChk = UnsignedAdd(m_lazyProcRtmi(chkPi), m_offExHdr)
+                Dim rtPg As LongPtr: rtPg = pRtChk And Not CLngPtr(&HFFF&)
+                If rtPg <> lastBasPg Then
+                    Dim rtProt As Long: rtProt = GetSlotPageProtect(pRtChk) And &HFF&
+                    If rtProt <> PAGE_READWRITE And rtProt <> PAGE_EXECUTE_READWRITE Then
+                        allDirectRw = False
+                        Exit For
                     End If
-                Next chkMi
-            #End If
+                    lastBasPg = rtPg
+                End If
+            Next chkPi
             Dim peDummyB As PersistentVTablePatch
             Dim peSz As Long: peSz = LenB(peDummyB)
             If allDirectRw _
@@ -10422,7 +10617,7 @@ Private Function AllocFastCallPage() As LongPtr
     pPage = VirtualAlloc(0, &H1000&, MEM_COMMIT Or MEM_RESERVE, PAGE_READWRITE)
     If pPage = 0 Then Exit Function
 
-    Dim b(0 To 255) As Byte
+    Dim b(0 To 511) As Byte
     Dim n As Long
     Dim pFc As Long
     #If Win64 Then
@@ -10461,6 +10656,29 @@ Private Function AllocFastCallPage() As LongPtr
         RtEmitHex wx, pFc, "19 48 8B 45 48 48 85 C0 74 10 48 C7 C1 FF FF FF FF 48 8B 55 20 4D 89 F0 FF D0 B8 01 00 00 00 EB 02 31 C0 48 83 C4 38 41 5F 41 5E 41"
         RtEmitHex wx, pFc, "5D 41 5C 5F 5E 5B 5D C3"
         MemCopy UnsignedAdd(pPage, FC_OFF_WX_WRITE), VarPtr(wx(0)), 184
+
+        ' --- +0x280: Win64 SEH UNWIND_INFO + RUNTIME_FUNCTION records for +0x000, +0x100, +0x180 ---
+        MemByte(UnsignedAdd(pPage, &H280&)) = 1: MemByte(UnsignedAdd(pPage, &H281&)) = 5
+        MemByte(UnsignedAdd(pPage, &H282&)) = 2: MemByte(UnsignedAdd(pPage, &H283&)) = 0
+        MemByte(UnsignedAdd(pPage, &H284&)) = 5: MemByte(UnsignedAdd(pPage, &H285&)) = &H72
+        MemByte(UnsignedAdd(pPage, &H286&)) = 1: MemByte(UnsignedAdd(pPage, &H287&)) = &H30
+        MemByte(UnsignedAdd(pPage, &H288&)) = 1: MemByte(UnsignedAdd(pPage, &H289&)) = 4
+        MemByte(UnsignedAdd(pPage, &H28A&)) = 1: MemByte(UnsignedAdd(pPage, &H28B&)) = 0
+        MemByte(UnsignedAdd(pPage, &H28C&)) = 4: MemByte(UnsignedAdd(pPage, &H28D&)) = &HC2
+        MemByte(UnsignedAdd(pPage, &H290&)) = 1:  MemByte(UnsignedAdd(pPage, &H291&)) = 19
+        MemByte(UnsignedAdd(pPage, &H292&)) = 9:  MemByte(UnsignedAdd(pPage, &H293&)) = 0
+        MemByte(UnsignedAdd(pPage, &H294&)) = 19: MemByte(UnsignedAdd(pPage, &H295&)) = &H62
+        MemByte(UnsignedAdd(pPage, &H296&)) = 15: MemByte(UnsignedAdd(pPage, &H297&)) = &HF0
+        MemByte(UnsignedAdd(pPage, &H298&)) = 13: MemByte(UnsignedAdd(pPage, &H299&)) = &HE0
+        MemByte(UnsignedAdd(pPage, &H29A&)) = 11: MemByte(UnsignedAdd(pPage, &H29B&)) = &HD0
+        MemByte(UnsignedAdd(pPage, &H29C&)) = 9:  MemByte(UnsignedAdd(pPage, &H29D&)) = &HC0
+        MemByte(UnsignedAdd(pPage, &H29E&)) = 7:  MemByte(UnsignedAdd(pPage, &H29F&)) = &H70
+        MemByte(UnsignedAdd(pPage, &H2A0&)) = 6:  MemByte(UnsignedAdd(pPage, &H2A1&)) = &H60
+        MemByte(UnsignedAdd(pPage, &H2A2&)) = 5:  MemByte(UnsignedAdd(pPage, &H2A3&)) = &H30
+        MemByte(UnsignedAdd(pPage, &H2A4&)) = 1:  MemByte(UnsignedAdd(pPage, &H2A5&)) = &H50
+        MemLong(UnsignedAdd(pPage, &H2B0&)) = 0:                    MemLong(UnsignedAdd(pPage, &H2B4&)) = 145:                       MemLong(UnsignedAdd(pPage, &H2B8&)) = &H280&
+        MemLong(UnsignedAdd(pPage, &H2BC&)) = FC_OFF_CREATE_ANCHOR: MemLong(UnsignedAdd(pPage, &H2C0&)) = FC_OFF_CREATE_ANCHOR + 59: MemLong(UnsignedAdd(pPage, &H2C4&)) = &H288&
+        MemLong(UnsignedAdd(pPage, &H2C8&)) = FC_OFF_WX_WRITE:      MemLong(UnsignedAdd(pPage, &H2CC&)) = FC_OFF_WX_WRITE + 184:     MemLong(UnsignedAdd(pPage, &H2D0&)) = &H290&
     #Else
         ' --- +0x000: Win32 __stdcall Release(this = &fc at [esp+4], arbitrary 0..8 args) ---
         pFc = 0
@@ -10502,7 +10720,10 @@ Private Function AllocFastCallPage() As LongPtr
     #End If
 
     Dim oldProt As Long
-    If VirtualProtectApi(pPage, &H1000&, PAGE_EXECUTE_READ, oldProt) = 0 Then Exit Function
+    If VirtualProtectApi(pPage, &H1000&, PAGE_EXECUTE_READ, oldProt) = 0 Then
+        If m_pApiVF <> 0 And m_pFcVtbl <> 0 Then VirtualFree pPage, 0, MEM_RELEASE
+        Exit Function
+    End If
     AllocFastCallPage = pPage
 End Function
 
@@ -10564,7 +10785,9 @@ Private Function EnsureFastCallBootstrapped() As Boolean
 End Function
 
 Private Sub InitFastCallPage(ByRef st As PersistentArenaState)
+    Dim isNewFcPage As Boolean: isNewFcPage = False
     If st.pFastCallPage = 0 Then
+        isNewFcPage = True
         If m_pBootstrapFcPage <> 0 Then
             ' Transfer ownership of the early bootstrap W^X page directly into persistent state
             st.pFastCallPage = m_pBootstrapFcPage
@@ -10650,6 +10873,11 @@ Private Sub InitFastCallPage(ByRef st As PersistentArenaState)
         m_pBootstrapFcPage = 0
         Call VirtualFree(pTempFc, 0, MEM_RELEASE)
     End If
+    #If Win64 Then
+        If isNewFcPage And st.pFastCallPage <> 0 And m_pApiAddFt <> 0 Then
+            Call RtlAddFunctionTable(UnsignedAdd(st.pFastCallPage, &H2B0&), 3, st.pFastCallPage)
+        End If
+    #End If
 End Sub
 
 Private Sub InvokeFastCall(ByRef fc As FastCallObj)
@@ -11227,14 +11455,27 @@ Private Function EnsureBlockCap(ByRef st As PersistentArenaState, ByVal minNeede
         newCap = newCap * 2
     Loop
     Dim pNewBases As LongPtr
-    pNewBases = VirtualReAllocZero(st.pBlockBases, CLngPtr(st.blockCap) * PTR_SIZE, CLngPtr(newCap) * PTR_SIZE)
+    pNewBases = VirtualAlloc(0, CLngPtr(newCap) * PTR_SIZE, MEM_COMMIT Or MEM_RESERVE, PAGE_READWRITE)
     If pNewBases = 0 Then Exit Function
-    st.pBlockBases = pNewBases
     Dim pNewUsed As LongPtr
-    pNewUsed = VirtualReAllocZero(st.pBlockUsed, CLngPtr(st.blockCap) * 4, CLngPtr(newCap) * 4)
-    If pNewUsed = 0 Then Exit Function
+    pNewUsed = VirtualAlloc(0, CLngPtr(newCap) * 4, MEM_COMMIT Or MEM_RESERVE, PAGE_READWRITE)
+    If pNewUsed = 0 Then
+        VirtualFree pNewBases, 0, MEM_RELEASE
+        Exit Function
+    End If
+    If st.pBlockBases <> 0 Then
+        If st.blockCap > 0 Then MemCopy pNewBases, st.pBlockBases, st.blockCap * PTR_SIZE
+        VirtualFree st.pBlockBases, 0, MEM_RELEASE
+    End If
+    If st.pBlockUsed <> 0 Then
+        If st.blockCap > 0 Then MemCopy pNewUsed, st.pBlockUsed, st.blockCap * 4
+        VirtualFree st.pBlockUsed, 0, MEM_RELEASE
+    End If
+    st.pBlockBases = pNewBases
     st.pBlockUsed = pNewUsed
     st.blockCap = newCap
+    If m_pState <> 0 Then MemCopy m_pState, VarPtr(st), LenB(st)
+    InvalidateReadableCache
     EnsureBlockCap = True
 End Function
 
@@ -11249,14 +11490,27 @@ Private Function EnsureCallbackCap(ByRef st As PersistentArenaState, ByVal minNe
         newCap = newCap * 2
     Loop
     Dim pNewE As LongPtr
-    pNewE = VirtualReAllocZero(st.pCbEntries, CLngPtr(st.cbCap) * PTR_SIZE, CLngPtr(newCap) * PTR_SIZE)
+    pNewE = VirtualAlloc(0, CLngPtr(newCap) * PTR_SIZE, MEM_COMMIT Or MEM_RESERVE, PAGE_READWRITE)
     If pNewE = 0 Then Exit Function
-    st.pCbEntries = pNewE
     Dim pNewB As LongPtr
-    pNewB = VirtualReAllocZero(st.pCbBlocks, CLngPtr(st.cbCap) * PTR_SIZE, CLngPtr(newCap) * PTR_SIZE)
-    If pNewB = 0 Then Exit Function
+    pNewB = VirtualAlloc(0, CLngPtr(newCap) * PTR_SIZE, MEM_COMMIT Or MEM_RESERVE, PAGE_READWRITE)
+    If pNewB = 0 Then
+        VirtualFree pNewE, 0, MEM_RELEASE
+        Exit Function
+    End If
+    If st.pCbEntries <> 0 Then
+        If st.cbCap > 0 Then MemCopy pNewE, st.pCbEntries, st.cbCap * PTR_SIZE
+        VirtualFree st.pCbEntries, 0, MEM_RELEASE
+    End If
+    If st.pCbBlocks <> 0 Then
+        If st.cbCap > 0 Then MemCopy pNewB, st.pCbBlocks, st.cbCap * PTR_SIZE
+        VirtualFree st.pCbBlocks, 0, MEM_RELEASE
+    End If
+    st.pCbEntries = pNewE
     st.pCbBlocks = pNewB
     st.cbCap = newCap
+    If m_pState <> 0 Then MemCopy m_pState, VarPtr(st), LenB(st)
+    InvalidateReadableCache
     EnsureCallbackCap = True
 End Function
 
@@ -11563,7 +11817,10 @@ Private Function ArenaPublishCode(ByRef codeBytes() As Byte, _
     #End If
 
     ' W^X Step 2: Transition page strictly to PAGE_EXECUTE_READ and flush icache in one native call
-    If Not WxWriteMemory(pPageBase, ARENA_BLOCK_SIZE, pEntry, 0, cbCode, WX_MODE_SEAL_FLUSH) Then Exit Function
+    If Not WxWriteMemory(pPageBase, ARENA_BLOCK_SIZE, pEntry, 0, cbCode, WX_MODE_SEAL_FLUSH) Then
+        Call VirtualProtect(pPageBase, ARENA_BLOCK_SIZE, PAGE_EXECUTE_READ, oldProt)
+        Exit Function
+    End If
 
     ' Register x64 SEH unwind metadata with Windows kernel/ntdll
     #If Win64 Then
@@ -11859,7 +12116,9 @@ Private Function ArenaPublishRawStubWithRtmi(ByRef codeBytes() As Byte, _
     Dim pSlotStart As LongPtr: pSlotStart = UnsignedAdd(pPageBase, blockSlotRva)
     Dim pEntry As LongPtr: pEntry = UnsignedAdd(pSlotStart, codeHeaderPad)
 
+    MemCopy m_pState, VarPtr(st), LenB(st)
     If Not ArenaEnsurePageWritable(pPageBase) Then Exit Function
+    MemCopy VarPtr(st), m_pState, LenB(st)
 
     MemZero pSlotStart, codeHeaderPad
     If pTemplateStub <> 0 Then
@@ -11876,6 +12135,37 @@ Private Function ArenaPublishRawStubWithRtmi(ByRef codeBytes() As Byte, _
     SetBlockUsed st, blkIdx, blockSlotRva + totalNeeded
     MemCopy m_pState, VarPtr(st), LenB(st)
     ArenaPublishRawStubWithRtmi = pEntry
+End Function
+
+' Publishes a persistent kernel/dispatcher onto a dedicated permanently-RX page (never flipped RW by active arena batches!)
+Private Function ArenaPublishSealedKernel(ByRef codeBytes() As Byte, ByVal cbCode As Long) As LongPtr
+    If cbCode <= 0 Then Exit Function
+    If Not EnsureArenaInitialized() Then Exit Function
+    Dim cbAlloc As Long: cbAlloc = AlignUp(cbCode, 4096)
+    Dim pPg As LongPtr: pPg = VirtualAlloc(0, cbAlloc, MEM_COMMIT Or MEM_RESERVE, PAGE_READWRITE)
+    If pPg = 0 Then Exit Function
+    Dim st As PersistentArenaState
+    MemCopy VarPtr(st), m_pState, LenB(st)
+    If Not AppendPtrLedger(st.pMetaBlocks, st.metaCount, st.metaCap, pPg) Then
+        VirtualFree pPg, 0, MEM_RELEASE
+        Exit Function
+    End If
+    st.metaSlabUsed = ARENA_BLOCK_SIZE
+    MemCopy m_pState, VarPtr(st), LenB(st)
+    If Not WxWriteMemory(pPg, cbAlloc, pPg, VarPtr(codeBytes(0)), cbCode, WX_MODE_CODE_PUBLISH) Then Exit Function
+    ArenaPublishSealedKernel = pPg
+End Function
+
+Private Function GetPeImageSize(ByVal hMod As LongPtr) As Long
+    If hMod = 0 Then Exit Function
+    If Not IsReadableMem(hMod, 64) Then Exit Function
+    If (MemInt(hMod) And &HFFFF&) <> &H5A4D& Then Exit Function
+    Dim lfanew As Long: lfanew = MemLong(UnsignedAdd(hMod, &H3C&))
+    If lfanew <= 0 Or lfanew > &H10000 Then Exit Function
+    Dim pNt As LongPtr: pNt = UnsignedAdd(hMod, lfanew)
+    If Not IsReadableMem(pNt, &H58&) Then Exit Function
+    If MemLong(pNt) <> &H4550& Then Exit Function
+    GetPeImageSize = MemLong(UnsignedAdd(pNt, &H50&))
 End Function
 
 Private Function PatchSelfLeafBasGate(ByVal pRtmi As LongPtr, _
@@ -11959,26 +12249,36 @@ Private Sub TrySelfPatchLeafMemHelpers()
 
         offCopy = pos
         #If Win64 Then
-            RtEmitHex b, pos, "4C 8B 42 18 4D 85 C0 7E 21 48 8B 4A 08 48 8B 52 10 48 39 D1 74 14 48 83 EC 28 48 B8"
-            RtEmitPtr b, pos, m_pApiRtlMoveMem
-            RtEmitHex b, pos, "FF D0 48 83 C4 28 31 C0 C3"
+            RtEmitHex b, pos, "48 83 EC 28 4C 8B 42 18 4D 85 C0"
+            Dim cpyJ1 As Long: cpyJ1 = RtJcc8(b, pos, &H7E)
+            RtEmitHex b, pos, "48 8B 4A 08 48 8B 52 10 48 39 D1"
+            Dim cpyJ2 As Long: cpyJ2 = RtJcc8(b, pos, &H74)
+            RtEmitHex b, pos, "48 B8": RtEmitPtr b, pos, m_pApiRtlMoveMem
+            RtEmitHex b, pos, "FF D0"
+            RtPatch8 b, cpyJ1, pos: RtPatch8 b, cpyJ2, pos
+            RtEmitHex b, pos, "31 C0 48 83 C4 28 C3"
         #Else
             RtEmitHex b, pos, "8B 44 24 08 8B 48 0C 85 C9 7E 14 8B 50 04 8B 40 08 39 C2 74 0A 51 50 52 B8"
             RtEmitI32B b, pos, CLng(m_pApiRtlMoveMem)
             RtEmitHex b, pos, "FF D0 31 C0 C2 08 00"
         #End If
+        Dim offCopyEnd As Long: offCopyEnd = pos
         pos = AlignUp(pos, 16)
 
         offZero = pos
         #If Win64 Then
-            RtEmitHex b, pos, "48 8B 4A 08 48 8B 52 10 48 85 D2 7E 14 48 83 EC 28 48 B8"
-            RtEmitPtr b, pos, m_pApiRtlZeroMem
-            RtEmitHex b, pos, "FF D0 48 83 C4 28 31 C0 C3"
+            RtEmitHex b, pos, "48 83 EC 28 48 8B 4A 08 48 8B 52 10 48 85 D2"
+            Dim zroJ1 As Long: zroJ1 = RtJcc8(b, pos, &H7E)
+            RtEmitHex b, pos, "48 B8": RtEmitPtr b, pos, m_pApiRtlZeroMem
+            RtEmitHex b, pos, "FF D0"
+            RtPatch8 b, zroJ1, pos
+            RtEmitHex b, pos, "31 C0 48 83 C4 28 C3"
         #Else
             RtEmitHex b, pos, "8B 44 24 08 8B 48 08 85 C9 7E 0B 51 FF 70 04 B8"
             RtEmitI32B b, pos, CLng(m_pApiRtlZeroMem)
             RtEmitHex b, pos, "FF D0 31 C0 C2 08 00"
         #End If
+        Dim offZeroEnd As Long: offZeroEnd = pos
         pos = AlignUp(pos, 16)
 
         offLngG = pos
@@ -12120,14 +12420,14 @@ Private Sub TrySelfPatchLeafMemHelpers()
 
         offNatCopy = pos
         #If Win64 Then
-            RtEmitHex b, pos, "4D 85 C0"
+            RtEmitHex b, pos, "48 83 EC 28 4D 85 C0"
             Dim ncJ1 As Long: ncJ1 = RtJcc8(b, pos, &H7E)
             RtEmitHex b, pos, "48 39 D1"
             Dim ncJ2 As Long: ncJ2 = RtJcc8(b, pos, &H74)
-            RtEmitHex b, pos, "48 83 EC 28 48 B8": RtEmitPtr b, pos, m_pApiRtlMoveMem
-            RtEmitHex b, pos, "FF D0 48 83 C4 28"
+            RtEmitHex b, pos, "48 B8": RtEmitPtr b, pos, m_pApiRtlMoveMem
+            RtEmitHex b, pos, "FF D0"
             RtPatch8 b, ncJ1, pos: RtPatch8 b, ncJ2, pos
-            RtEmitHex b, pos, "31 C0 C3"
+            RtEmitHex b, pos, "31 C0 48 83 C4 28 C3"
         #Else
             RtEmitHex b, pos, "8B 4C 24 0C 85 C9"
             Dim nc32J1 As Long: nc32J1 = RtJcc8(b, pos, &H7E)
@@ -12138,16 +12438,17 @@ Private Sub TrySelfPatchLeafMemHelpers()
             RtPatch8 b, nc32J1, pos: RtPatch8 b, nc32J2, pos
             RtEmitHex b, pos, "31 C0 C2 0C 00"
         #End If
+        Dim offNatCopyEnd As Long: offNatCopyEnd = pos
         pos = AlignUp(pos, 16)
 
         offNatZero = pos
         #If Win64 Then
-            RtEmitHex b, pos, "48 85 D2"
+            RtEmitHex b, pos, "48 83 EC 28 48 85 D2"
             Dim nzJ1 As Long: nzJ1 = RtJcc8(b, pos, &H7E)
-            RtEmitHex b, pos, "48 83 EC 28 48 B8": RtEmitPtr b, pos, m_pApiRtlZeroMem
-            RtEmitHex b, pos, "FF D0 48 83 C4 28"
+            RtEmitHex b, pos, "48 B8": RtEmitPtr b, pos, m_pApiRtlZeroMem
+            RtEmitHex b, pos, "FF D0"
             RtPatch8 b, nzJ1, pos
-            RtEmitHex b, pos, "31 C0 C3"
+            RtEmitHex b, pos, "31 C0 48 83 C4 28 C3"
         #Else
             RtEmitHex b, pos, "8B 4C 24 08 85 C9"
             Dim nz32J1 As Long: nz32J1 = RtJcc8(b, pos, &H7E)
@@ -12156,10 +12457,12 @@ Private Sub TrySelfPatchLeafMemHelpers()
             RtPatch8 b, nz32J1, pos
             RtEmitHex b, pos, "31 C0 C2 08 00"
         #End If
+        Dim offNatZeroEnd As Long: offNatZeroEnd = pos
         pos = AlignUp(pos, 16)
 
         ' --- Self-patched hot JIT emitter leaves (EmitB1..EmitB4, EmitI16, EmitI32, EmitModRmBp, EmitHex) ---
-        Dim pTbl32 As Long: pTbl32 = MemLong(VarPtr(pLeafPage)) + &H900&
+        Dim pLeafTblPtr As LongPtr: pLeafTblPtr = UnsignedAdd(pLeafPage, &H900&)
+        Dim pTbl32 As Long: pTbl32 = MemLong(VarPtr(pLeafTblPtr))
         offEmitPrep = pos
         #If Win64 Then
             RtEmitHex b, pos, "4C 8D 15": RtEmitI32B b, pos, &H900& - (pos + 4)
@@ -12458,6 +12761,16 @@ Private Sub TrySelfPatchLeafMemHelpers()
         MemLongPtr(UnsignedAdd(pEmitCtl, 1 * PTR_SIZE)) = VarPtr(m_pos)
         MemLongPtr(UnsignedAdd(pEmitCtl, 2 * PTR_SIZE)) = VarPtr(m_bufCap)
         MemLongPtr(UnsignedAdd(pEmitCtl, 3 * PTR_SIZE)) = VarPtr(m_bufOvf)
+        #If Win64 Then
+            ' Shared Win64 SEH UNWIND_INFO (prolog=4: sub rsp, 0x28 -> UWOP_ALLOC_SMALL opInfo=4) + 4 RUNTIME_FUNCTION records
+            MemByte(UnsignedAdd(pLeafPage, &HA00&)) = 1: MemByte(UnsignedAdd(pLeafPage, &HA01&)) = 4
+            MemByte(UnsignedAdd(pLeafPage, &HA02&)) = 1: MemByte(UnsignedAdd(pLeafPage, &HA03&)) = 0
+            MemByte(UnsignedAdd(pLeafPage, &HA04&)) = 4: MemByte(UnsignedAdd(pLeafPage, &HA05&)) = &H42
+            MemLong(UnsignedAdd(pLeafPage, &HA10&)) = offCopy:    MemLong(UnsignedAdd(pLeafPage, &HA14&)) = offCopyEnd:    MemLong(UnsignedAdd(pLeafPage, &HA18&)) = &HA00&
+            MemLong(UnsignedAdd(pLeafPage, &HA1C&)) = offZero:    MemLong(UnsignedAdd(pLeafPage, &HA20&)) = offZeroEnd:    MemLong(UnsignedAdd(pLeafPage, &HA24&)) = &HA00&
+            MemLong(UnsignedAdd(pLeafPage, &HA28&)) = offNatCopy: MemLong(UnsignedAdd(pLeafPage, &HA2C&)) = offNatCopyEnd: MemLong(UnsignedAdd(pLeafPage, &HA30&)) = &HA00&
+            MemLong(UnsignedAdd(pLeafPage, &HA34&)) = offNatZero: MemLong(UnsignedAdd(pLeafPage, &HA38&)) = offNatZeroEnd: MemLong(UnsignedAdd(pLeafPage, &HA3C&)) = &HA00&
+        #End If
 
         Dim oldProt As Long
         If VirtualProtect(pLeafPage, &H1000&, PAGE_EXECUTE_READ, oldProt) = 0 Then
@@ -12474,6 +12787,12 @@ Private Sub TrySelfPatchLeafMemHelpers()
             VirtualFree pLeafPage, 0, MEM_RELEASE
             Exit Sub
         End If
+        #If Win64 Then
+            Dim pLeafRf As LongPtr: pLeafRf = UnsignedAdd(pLeafPage, &HA10&)
+            If RtlAddFunctionTable(pLeafRf, 4, pLeafPage) <> 0 Then
+                Call AppendPtrLedger(st.pUnwindTables, st.unwindCount, st.unwindCap, pLeafRf)
+            End If
+        #End If
         st.metaSlabUsed = ARENA_BLOCK_SIZE
         MemCopy m_pState, VarPtr(st), LenB(st)
 
@@ -12761,6 +13080,10 @@ Private Sub TrySelfHostCompilerHotPasses()
         If pSelfTI = 0 Then Exit Sub
 
         m_inSelfHost = True
+        Dim shSavedOptDis As Boolean: shSavedOptDis = m_optDisable
+        Dim shInArena As Boolean: shInArena = False
+        Dim shInVt As Boolean: shInVt = False
+        On Error GoTo SelfHostErr
         Dim t0 As Double: t0 = Timer
 
         Dim fcS As FastCallObj
@@ -12973,7 +13296,7 @@ Private Sub TrySelfHostCompilerHotPasses()
             ' ArenaEndBatch + stSeal seals the arena pages PAGE_EXECUTE_READ!
             Dim waveNat() As LongPtr: ReDim waveNat(sFirst To sLast)
             Dim waveFakeEx() As LongPtr: ReDim waveFakeEx(sFirst To sLast)
-            ArenaBeginBatch
+            ArenaBeginBatch: shInArena = True
             For i = sFirst To sLast
                 If selfMethods(i).isEligible And (Not selfMethods(i).hasBreakpoint) Then
                     Dim sCode() As Byte, sCb As Long, sPro As Long, sFrm As Long
@@ -13055,7 +13378,7 @@ Private Sub TrySelfHostCompilerHotPasses()
                     End If
                 Next i
             Loop
-            ArenaEndBatch
+            ArenaEndBatch: shInArena = False
 
             ' Permanently seal all arena blocks touched by this self-host wave as full so subsequent
             ' waves and user compilations NEVER flip an active self-hosted RX code page back to RW (DEP/W^X)!
@@ -13073,7 +13396,7 @@ Private Sub TrySelfHostCompilerHotPasses()
             ' Activate wave ONLY AFTER pages are sealed RX: update pSelfSlots and PatchVTableSlot
             ' (tracked in st.pPatches -> auto-restored on VBE Reset!).
             ' Keep the 8 pLeafPage Emit* leaves patched on pLeafPage for VBA callers; pSelfSlots serves native callers!
-            VTableBeginBatch
+            VTableBeginBatch: shInVt = True
             For i = sFirst To sLast
                 If waveNat(i) <> 0 And waveFakeEx(i) <> 0 And selfMethods(i).pRTMI <> 0 And selfMethods(i).pExHdr <> 0 Then
                     pNatives(i) = waveNat(i)
@@ -13086,16 +13409,25 @@ Private Sub TrySelfHostCompilerHotPasses()
                     End If
                 End If
             Next i
-            VTableEndBatch
+            VTableEndBatch: shInVt = False
 NextSelfWave:
         Next wave
 
         m_selfHostLight = False
         m_optDisable = savedOptDis
-        ReleaseComObj pSelfTI
+        ReleaseComObj pSelfTI: pSelfTI = 0
         m_selfHostCount = totalActivated
         m_selfHostMs = CLng((Timer - t0) * 1000#)
         m_selfHostDone = True
+        m_inSelfHost = False
+        Exit Sub
+SelfHostErr:
+        On Error Resume Next
+        m_selfHostLight = False
+        m_optDisable = shSavedOptDis
+        If shInArena Then ArenaEndBatch: shInArena = False
+        If shInVt Then VTableEndBatch: shInVt = False
+        If pSelfTI <> 0 Then ReleaseComObj pSelfTI: pSelfTI = 0
         m_inSelfHost = False
     #End If
 End Sub
@@ -13225,7 +13557,9 @@ Private Function InitSharedGateVtbl(ByRef st As PersistentArenaState) As Boolean
     If m_arenaBatchDepth = 0 Then
         If Not WxWriteMemory(pPageBase, ARENA_BLOCK_SIZE, pStubBase, VarPtr(stubBuf(0)), stubTotal, WX_MODE_CODE_PUBLISH) Then Exit Function
     Else
+        MemCopy m_pState, VarPtr(st), LenB(st)
         If Not ArenaEnsurePageWritable(pPageBase) Then Exit Function
+        MemCopy VarPtr(st), m_pState, LenB(st)
         MemCopy pStubBase, VarPtr(stubBuf(0)), stubTotal
         If Not ArenaSealPageIfImmediate(pPageBase, pStubBase, stubTotal) Then Exit Function
     End If
@@ -13236,10 +13570,10 @@ Private Function InitSharedGateVtbl(ByRef st As PersistentArenaState) As Boolean
     Dim pVtbl As LongPtr: pVtbl = AllocMetaFromSlab(st, vtblBytes)
     If pVtbl = 0 Then Exit Function
 
-    MemLongPtr(pVtbl + 0 * PTR_SIZE) = UnsignedAdd(pStubBase, offQI)
-    MemLongPtr(pVtbl + 1 * PTR_SIZE) = UnsignedAdd(pStubBase, offAddRef)
-    MemLongPtr(pVtbl + 2 * PTR_SIZE) = UnsignedAdd(pStubBase, offAddRef)
-    MemLongPtr(pVtbl + 3 * PTR_SIZE) = UnsignedAdd(pStubBase, offSuppErr)
+    MemLongPtr(UnsignedAdd(pVtbl, 0 * PTR_SIZE)) = UnsignedAdd(pStubBase, offQI)
+    MemLongPtr(UnsignedAdd(pVtbl, 1 * PTR_SIZE)) = UnsignedAdd(pStubBase, offAddRef)
+    MemLongPtr(UnsignedAdd(pVtbl, 2 * PTR_SIZE)) = UnsignedAdd(pStubBase, offAddRef)
+    MemLongPtr(UnsignedAdd(pVtbl, 3 * PTR_SIZE)) = UnsignedAdd(pStubBase, offSuppErr)
     MemLongPtr(UnsignedAdd(pVtbl, gateOVft)) = UnsignedAdd(pStubBase, offDisp)
 
     st.pSharedGateVtbl = pVtbl
@@ -13653,9 +13987,11 @@ Private Function EnsureRuntimeHelperPage() As Boolean
     End If
     PatchRel8 ofN: EmitRtRet 4
 
-    ' 5. rt_VarCopyInd(pDst, pSrc) -> eax
+    ' 5. rt_VarCopyInd(pDst, pSrc) -> eax (safely delegates to oleaut32 if pDst is non-empty!)
     Call EmitRtAlign16: offVarCopyInd = m_pos
     If Not m_isX64 Then EmitHex "8B 4C 24 04 8B 54 24 08"
+    EmitHex "66 83 39 00"
+    Dim ciDstDirty As Long: ciDstDirty = EmitJcc8(&H75)
     EmitHex "0F B7 02 83 F8 14"
     Dim ciD1 As Long: ciD1 = EmitJcc8(&H77)
     EmitB3 &H83, &HF8, 7: Dim ciF1 As Long: ciF1 = EmitJcc8(&H76)
@@ -13665,7 +14001,7 @@ Private Function EnsureRuntimeHelperPage() As Boolean
     PatchRel8 ciF1: PatchRel8 ciF2
     EmitRtCopyVarPayload hasSse2Rt, False
     EmitB2 &H31, &HC0: EmitRtRet 8
-    PatchRel8 ciD1: PatchRel8 ciD2: PatchRel8 ciD3
+    PatchRel8 ciDstDirty: PatchRel8 ciD1: PatchRel8 ciD2: PatchRel8 ciD3
     EmitRtTailJmp pVarCopyInd
 
     ' 6. rt_VarCopy(pDst, pSrc) & 6b. rt_VarAssignInd(pDst, pSrc)
@@ -13753,10 +14089,18 @@ Private Function EnsureRuntimeHelperPage() As Boolean
     If m_isX64 Then EmitHex "48 89 4D F8 89 55 F4"
     Dim frLoop As Long: frLoop = m_pos
     EmitPtrMovFromBp 1, frPtr
-    EmitHex "66 83 39 00"
+    EmitHex "0F B7 01 85 C0"                                            ' movzx eax, word [rcx/ecx]; test eax, eax
     Dim frSk As Long: frSk = EmitJcc8(&H74)
+    EmitB3 &H83, &HF8, 20                                               ' cmp eax, 20
+    Dim frNeedClr1 As Long: frNeedClr1 = EmitJcc8(&H77)
+    EmitB1 &HBA: EmitI32 &H124CFF&                                      ' mov edx, plain-scalar VT mask {0..7,10,11,14,17,20}
+    EmitB3 &HF, &HA3, &HC2                                              ' bt edx, eax
+    Dim frNeedClr2 As Long: frNeedClr2 = EmitJcc8(&H73)                 ' jnc .need_clear
+    EmitHex "66 C7 01 00 00"                                            ' mov word [rcx/ecx], 0 (0 DLL calls!)
+    Dim frPlainDone As Long: frPlainDone = EmitJcc8(&HEB)
+    PatchRel8 frNeedClr1: PatchRel8 frNeedClr2
     EmitRtCallSelf1Rcx offVarClear
-    PatchRel8 frSk
+    PatchRel8 frPlainDone: PatchRel8 frSk
     EmitPtrOp2 &H83, &H45: EmitB1 CByte(frPtr And &HFF&): EmitB1 CByte(cbV)
     EmitB3 &HFF, &H4D, CByte(frCnt And &HFF&)
     EmitB1 &H75: EmitB1 CByte((frLoop - (m_pos + 1)) And &HFF&)
@@ -13853,7 +14197,7 @@ Private Function EnsureRuntimeHelperPage() As Boolean
         EmitHex "5B B8 01 00 00 00 C2 08 00"
     End If
 
-    ' 12. rt_BstrCmpBin(s1, s2) -> eax (<0, 0, >0) [leaf]
+    ' 12. rt_BstrCmpBin(s1, s2) -> eax (<0, 0, >0) [leaf, SSE2 16B vectorized]
     Call EmitRtAlign16: offBstrCmpBin = m_pos
     If m_isX64 Then
         EmitB3 &H48, &H39, &HD1: Dim bc64Same As Long: bc64Same = EmitJcc8(&H74)
@@ -13863,11 +14207,20 @@ Private Function EnsureRuntimeHelperPage() As Boolean
         EmitB4 &H44, &H8B, &H41, &HFC: PatchRel8 bc64N2
         EmitHex "D1 EA 41 D1 E8 41 89 D1 45 39 C1": Dim bc64Min As Long: bc64Min = EmitJcc8(&H76)
         EmitB3 &H45, &H89, &HC1: PatchRel8 bc64Min
+        Dim bc64VLoop As Long: bc64VLoop = m_pos
+        EmitB4 &H41, &H83, &HF9, 8: Dim bc64VT As Long: bc64VT = EmitJcc8(&H72)
+        EmitHex "F3 0F 6F 00 F3 0F 6F 09 66 0F 75 C1 66 44 0F D7 D0 41 81 F2 FF FF 00 00"
+        Dim bc64VDiff As Long: bc64VDiff = EmitJcc8(&H75)
+        EmitHex "48 83 C0 10 48 83 C1 10 41 83 E9 08"
+        EmitB1 &HEB: EmitB1 CByte((bc64VLoop - (m_pos + 1)) And &HFF&)
+        PatchRel8 bc64VT
         Dim bc64Loop As Long: bc64Loop = m_pos
         EmitB3 &H45, &H85, &HC9: Dim bc64Pref As Long: bc64Pref = EmitJcc8(&H74)
         EmitHex "44 0F B7 10 44 0F B7 19 45 29 DA": Dim bc64Diff As Long: bc64Diff = EmitJcc8(&H75)
         EmitHex "48 83 C0 02 48 83 C1 02 41 83 E9 01"
         EmitB1 &HEB: EmitB1 CByte((bc64Loop - (m_pos + 1)) And &HFF&)
+        PatchRel8 bc64VDiff
+        EmitHex "45 0F BC DA 4C 01 D8 4C 01 D9 44 0F B7 10 44 0F B7 19 45 29 DA"
         PatchRel8 bc64Diff: EmitHex "44 89 D0 C3"
         PatchRel8 bc64Pref: EmitHex "89 D0 44 29 C0 C3"
         PatchRel8 bc64Same: EmitHex "31 C0 C3"
@@ -13879,11 +14232,25 @@ Private Function EnsureRuntimeHelperPage() As Boolean
         EmitB3 &H8B, &H59, &HFC: PatchRel8 bc32N2
         EmitHex "D1 EA D1 EB 89 D6 29 DE 39 DA": Dim bc32Min As Long: bc32Min = EmitJcc8(&H73)
         EmitB2 &H89, &HD3: PatchRel8 bc32Min
+        Dim bc32VDiff As Long: bc32VDiff = -1
+        If hasSse2Rt Then
+            Dim bc32VLoop As Long: bc32VLoop = m_pos
+            EmitB3 &H83, &HFB, 8: Dim bc32VT As Long: bc32VT = EmitJcc8(&H72)
+            EmitHex "F3 0F 6F 00 F3 0F 6F 09 66 0F 75 C1 66 0F D7 D0 81 F2 FF FF 00 00"
+            bc32VDiff = EmitJcc8(&H75)
+            EmitHex "83 C0 10 83 C1 10 83 EB 08"
+            EmitB1 &HEB: EmitB1 CByte((bc32VLoop - (m_pos + 1)) And &HFF&)
+            PatchRel8 bc32VT
+        End If
         Dim bc32Loop As Long: bc32Loop = m_pos
         EmitB2 &H85, &HDB: Dim bc32Pref As Long: bc32Pref = EmitJcc8(&H74)
         EmitHex "0F B7 10 0F B7 39 29 FA": Dim bc32Diff As Long: bc32Diff = EmitJcc8(&H75)
         EmitHex "83 C0 02 83 C1 02 4B"
         EmitB1 &HEB: EmitB1 CByte((bc32Loop - (m_pos + 1)) And &HFF&)
+        If bc32VDiff >= 0 Then
+            PatchRel8 bc32VDiff
+            EmitHex "0F BC D2 01 D0 01 D1 0F B7 10 0F B7 39 29 FA"
+        End If
         PatchRel8 bc32Diff: EmitHex "89 D0 5F 5E 5B C2 08 00"
         PatchRel8 bc32Pref: EmitHex "89 F0 5F 5E 5B C2 08 00"
         PatchRel8 bc32Same: EmitHex "31 C0 C2 08 00"
@@ -14421,17 +14788,42 @@ Private Function EnsureRuntimeHelperPage() As Boolean
     PatchRel8 rdErrOther
     Dim rdRetErr As Long: rdRetErr = EmitJmp32()
     PatchRel8 rdOk
-    ' Round-robin PIC fill if pCache <> 0
+    ' Round-robin PIC fill if pCache <> 0 and lpVtbl is NOT in a shared COM proxy / dynamic-dispatch DLL
     EmitPtrMovFromBp 2, rdCache
     EmitPtrOp2 &H85, &HD2
-    Dim rdSkipFill As Long: rdSkipFill = EmitJcc8(&H74)
+    Dim rdSkipFill As Long: rdSkipFill = EmitJcc32(&H84)
     EmitPtrMovFromBp 0, rdDisp: EmitPtrOp2 &H8B, &H0            ' rax/eax = pVTable
+    Dim rdProxySkips(0 To 5) As Long, rdProxyCnt As Long: rdProxyCnt = 0
+    If m_isX64 = (PTR_SIZE = 8) Then
+        Dim proxyMods(0 To 5) As String
+        proxyMods(0) = "oleaut32.dll": proxyMods(1) = "combase.dll": proxyMods(2) = "ole32.dll"
+        proxyMods(3) = "rpcrt4.dll":   proxyMods(4) = "wbemdisp.dll": proxyMods(5) = "vbscript.dll"
+        Dim pmI As Long
+        For pmI = 0 To 5
+            Dim hPm As LongPtr: hPm = FastGetModuleHandleW(proxyMods(pmI))
+            Dim szPm As Long: szPm = GetPeImageSize(hPm)
+            If hPm <> 0 And szPm > 0 Then
+                If m_isX64 Then
+                    EmitB2 &H48, &HB9: EmitPtr64 hPm            ' mov rcx, hPm
+                    EmitHex "49 89 C0 49 29 C8 49 81 F8"        ' mov r8, rax; sub r8, rcx; cmp r8, szPm
+                    EmitI32 szPm
+                Else
+                    EmitB2 &H89, &HC1                           ' mov ecx, eax
+                    EmitB2 &H81, &HE9: EmitI32 MemLong(VarPtr(hPm)) ' sub ecx, hPm
+                    EmitB2 &H81, &HF9: EmitI32 szPm             ' cmp ecx, szPm
+                End If
+                rdProxySkips(rdProxyCnt) = EmitJcc32(&H82)      ' jb .skip_fill
+                rdProxyCnt = rdProxyCnt + 1
+            End If
+        Next pmI
+    End If
     EmitB3 &H8B, &H4A, 64: EmitB3 &HC1, &HE1, 4
     If m_isX64 Then EmitB4 &H48, &H89, &H4, &HA Else EmitB3 &H89, &H4, &HA
     EmitPtrMovFromBp 0, rdOut: EmitB2 &H8B, &H0                 ' eax = *pOutDispId
     EmitB4 &H89, &H44, &HA, 8
     EmitHex "8B 42 40 83 C0 01 83 E0 03 89 42 40"
-    PatchRel8 rdSkipFill
+    PatchRel32 rdSkipFill
+    For pmI = 0 To rdProxyCnt - 1: PatchRel32 rdProxySkips(pmI): Next pmI
     EmitB2 &H31, &HC0
     For rdS = 0 To 3: PatchRel32 rdHit(rdS): Next rdS
     PatchRel32 rdRetErr
@@ -14562,7 +14954,7 @@ Private Function EnsureRuntimeHelperPage() As Boolean
         EmitB3 &HFF, &H14, &H2                                  ' call [edx + eax]
     End If
     EmitB2 &H85, &HC0
-    Dim dpMissVar As Long: dpMissVar = EmitJcc32(&H88)
+    Dim dpErrVar As Long: dpErrVar = EmitJcc32(&H88)
     EmitB1 &HB8: EmitI32 1
     Dim dpOk1 As Long: dpOk1 = EmitJmp32()
 
@@ -14583,7 +14975,7 @@ Private Function EnsureRuntimeHelperPage() As Boolean
         EmitB3 &HFF, &H14, &H2                                  ' call [edx + eax]
     End If
     EmitB2 &H85, &HC0
-    Dim dpMissSc As Long: dpMissSc = EmitJcc8(&H78)
+    Dim dpErrSc As Long: dpErrSc = EmitJcc32(&H88)
     EmitPtrMovFromBp 1, dpDst
     EmitPtrMovFromBp 2, dpIc
     EmitB3 &H8B, &H42, 12                                       ' eax = retVt
@@ -14596,20 +14988,31 @@ Private Function EnsureRuntimeHelperPage() As Boolean
         EmitB1 &H8B: EmitModRmBp 0, dpOut + 4: EmitB3 &H89, &H41, 12
     End If
     EmitB1 &HB8: EmitI32 1
-    Dim dpOk2 As Long: dpOk2 = EmitJcc8(&HEB)
+    Dim dpOk2 As Long: dpOk2 = EmitJmp32()
+
+    ' Direct VTable error: return negative HRESULT directly (never double-execute via IDispatch except E_NOTIMPL/MEMBERNOTFOUND!)
+    PatchRel32 dpErrVar: PatchRel32 dpErrSc
+    EmitB1 &H3D: EmitI32 &H80004001                             ' E_NOTIMPL -> fallback to IDispatch
+    Dim dpFbNi As Long: dpFbNi = EmitJcc8(&H74)
+    EmitB1 &H3D: EmitI32 &H80020003                             ' DISP_E_MEMBERNOTFOUND -> fallback to IDispatch
+    Dim dpFbMnf As Long: dpFbMnf = EmitJcc8(&H74)
+    Dim dpRetHr As Long: dpRetHr = EmitJmp32()
 
     PatchRel32 dpMiss1: If dpMissEb >= 0 Then PatchRel32 dpMissEb
-    PatchRel32 dpMiss2: PatchRel32 dpMissVar: PatchRel8 dpMissSc
+    PatchRel32 dpMiss2: PatchRel8 dpFbNi: PatchRel8 dpFbMnf
     EmitB2 &H31, &HC0
-    PatchRel32 dpOk1: PatchRel8 dpOk2
+    PatchRel32 dpOk1: PatchRel32 dpOk2: PatchRel32 dpRetHr
     EmitRtEpilogue 16, True
     endDualPropGet = m_pos
 
     Dim p As Long: p = m_pos
+    Dim cbRtPage As Long: cbRtPage = AlignUp(AlignUp(p, 4) + 384, 4096)
+    If cbRtPage < 16384 Then cbRtPage = 16384
     Dim st As PersistentArenaState
     MemCopy VarPtr(st), m_pState, LenB(st)
-    Dim pRtPage As LongPtr: pRtPage = VirtualAlloc(0, 16384, MEM_COMMIT Or MEM_RESERVE, PAGE_READWRITE)
-    If pRtPage = 0 Then
+    Dim pRtPage As LongPtr: pRtPage = VirtualAlloc(0, cbRtPage, MEM_COMMIT Or MEM_RESERVE, PAGE_READWRITE)
+    If pRtPage = 0 Or m_bufOvf <> 0 Then
+        If pRtPage <> 0 Then VirtualFree pRtPage, 0, MEM_RELEASE
         m_buf = savedRtBuf: m_bufCap = savedRtCap: m_pos = savedRtPos: SetTargetArch savedRtX64: SyncEmitBufPtr
         Exit Function
     End If
@@ -14655,7 +15058,7 @@ Private Function EnsureRuntimeHelperPage() As Boolean
         MemLong(pRf + 144) = offDualPropGet:   MemLong(pRf + 148) = endDualPropGet:   MemLong(pRf + 152) = uwOff + 144
     #End If
 
-    If Not WxWriteMemory(pRtPage, 16384, pRtPage, 0, p, WX_MODE_SEAL_FLUSH) Then
+    If Not WxWriteMemory(pRtPage, cbRtPage, pRtPage, 0, p, WX_MODE_SEAL_FLUSH) Then
         MemCopy m_pState, VarPtr(st), LenB(st)
         Exit Function
     End If
@@ -14861,8 +15264,9 @@ Private Function WriteSlotRaw(ByVal pSlot As LongPtr, ByVal val As LongPtr) As B
     End If
     Dim changedProt As Boolean
     changedProt = (VirtualProtect(pSlot, PTR_SIZE, PAGE_READWRITE, oldProt) <> 0)
+    If Not changedProt Then Exit Function
     MemLongPtr(pSlot) = val
-    If changedProt And oldProt <> PAGE_READWRITE Then
+    If oldProt <> PAGE_READWRITE Then
         VirtualProtect pSlot, PTR_SIZE, oldProt, dummy
     End If
     WriteSlotRaw = True
@@ -14933,9 +15337,9 @@ Private Function ArenaAllocPairedCallback(ByVal pInstance As LongPtr, _
                 stub16(7) = &H41: stub16(8) = &HFF: stub16(9) = &H62: stub16(10) = &H38
             #Else
                 ' mov eax, pDataSlot (Page 1 slot k = pPair + 4096 + k*64)
-                Dim pSlot32 As Long: pSlot32 = MemLong(VarPtr(pPair)) + 4096 + (k * 64)
+                Dim pSlot32 As LongPtr: pSlot32 = UnsignedAdd(pPair, 4096 + (k * 64))
                 stub16(0) = &HB8
-                MemLong(VarPtr(stub16(1))) = pSlot32
+                MemLong(VarPtr(stub16(1))) = MemLong(VarPtr(pSlot32))
                 ' jmp dword ptr [eax + 0x38] (pCommonDispatcher)
                 stub16(5) = &HFF: stub16(6) = &H60: stub16(7) = &H38
             #End If
@@ -14943,7 +15347,10 @@ Private Function ArenaAllocPairedCallback(ByVal pInstance As LongPtr, _
         Next k
 
         ' Permanently seal Page 0 (4 KB) as PAGE_EXECUTE_READ + FlushInstructionCache; Page 1 stays PAGE_READWRITE forever!
-        If Not WxWriteMemory(pPair, 4096, pPair, 0, 1024, WX_MODE_SEAL_FLUSH) Then Exit Function
+        If Not WxWriteMemory(pPair, 4096, pPair, 0, 1024, WX_MODE_SEAL_FLUSH) Then
+            VirtualFree pPair, 0, MEM_RELEASE
+            Exit Function
+        End If
         st.pCbMetaSlab = pPair
         st.cbMetaUsed = 0
     End If
@@ -14953,16 +15360,16 @@ Private Function ArenaAllocPairedCallback(ByVal pInstance As LongPtr, _
     Dim pBlk As LongPtr: pBlk = UnsignedAdd(st.pCbMetaSlab, 4096 + (slotIdx * 64))
 
     ' Write mutable per-callback state to PAGE_READWRITE Page 1 (zero VirtualProtect!)
-    MemLong(pBlk + 0) = 1                                   ' +0x00: isArmed = 1
-    MemLong(pBlk + 4) = m_liveSessionCookie                 ' +0x04: expectedCookie
-    MemLongPtr(pBlk + 8) = VarPtr(m_liveSessionCookie)      ' +0x08: pLiveCookieVar
-    MemLongPtr(pBlk + &H10&) = pEbMode                      ' +0x10: optional VBE7/VBA6!EbMode
-    MemLongPtr(pBlk + &H18&) = pInstance                    ' +0x18: ObjPtr(instance) -> Me
-    MemLongPtr(pBlk + &H20&) = pNativeMethod                ' +0x20: JIT-compiled COM entry
-    MemLongPtr(pBlk + &H28&) = defaultRet                   ' +0x28: defaultReturnOnReset
-    MemLong(pBlk + &H30&) = staTid                          ' +0x30: VBA STA thread ID (TEB guard)
-    MemLong(pBlk + &H34&) = 0                               ' +0x34: cross-thread refusal counter
-    MemLongPtr(pBlk + &H38&) = pCommonDispatcher            ' +0x38: shared immutable dispatcher
+    MemLong(pBlk) = 1                                               ' +0x00: isArmed = 1
+    MemLong(UnsignedAdd(pBlk, 4)) = m_liveSessionCookie             ' +0x04: expectedCookie
+    MemLongPtr(UnsignedAdd(pBlk, 8)) = VarPtr(m_liveSessionCookie)  ' +0x08: pLiveCookieVar
+    MemLongPtr(UnsignedAdd(pBlk, &H10&)) = pEbMode                  ' +0x10: optional VBE7/VBA6!EbMode
+    MemLongPtr(UnsignedAdd(pBlk, &H18&)) = pInstance                ' +0x18: ObjPtr(instance) -> Me
+    MemLongPtr(UnsignedAdd(pBlk, &H20&)) = pNativeMethod            ' +0x20: JIT-compiled COM entry
+    MemLongPtr(UnsignedAdd(pBlk, &H28&)) = defaultRet               ' +0x28: defaultReturnOnReset
+    MemLong(UnsignedAdd(pBlk, &H30&)) = staTid                      ' +0x30: VBA STA thread ID (TEB guard)
+    MemLong(UnsignedAdd(pBlk, &H34&)) = 0                           ' +0x34: cross-thread refusal counter
+    MemLongPtr(UnsignedAdd(pBlk, &H38&)) = pCommonDispatcher        ' +0x38: shared immutable dispatcher
 
     MemLongPtr(UnsignedAdd(st.pCbEntries, st.cbCount * PTR_SIZE)) = pEntry
     MemLongPtr(UnsignedAdd(st.pCbBlocks, st.cbCount * PTR_SIZE)) = pBlk
@@ -15030,7 +15437,10 @@ Private Function ArenaPublishCommonCallback(ByRef codeBytes() As Byte, _
         End If
     #End If
 
-    If Not WxWriteMemory(st.pCallbackPage, ARENA_BLOCK_SIZE, pEntry, 0, cbCode, WX_MODE_SEAL_FLUSH) Then Exit Function
+    If Not WxWriteMemory(st.pCallbackPage, ARENA_BLOCK_SIZE, pEntry, 0, cbCode, WX_MODE_SEAL_FLUSH) Then
+        Call VirtualProtect(st.pCallbackPage, ARENA_BLOCK_SIZE, PAGE_EXECUTE_READ, oldProt)
+        Exit Function
+    End If
 
     #If Win64 Then
         If pRuntimeFunc <> 0 Then
@@ -15092,7 +15502,7 @@ Private Function ArenaGetCallbackRefusals(ByVal pCallback As LongPtr) As Long
     For i = 0 To st.cbCount - 1
         If MemLongPtr(UnsignedAdd(st.pCbEntries, i * PTR_SIZE)) = pCallback Then
             Dim pCb As LongPtr: pCb = MemLongPtr(UnsignedAdd(st.pCbBlocks, i * PTR_SIZE))
-            If pCb <> 0 Then ArenaGetCallbackRefusals = MemLong(pCb + &H34&)
+            If pCb <> 0 Then ArenaGetCallbackRefusals = MemLong(UnsignedAdd(pCb, &H34&))
             Exit Function
         End If
     Next i
@@ -15118,29 +15528,75 @@ Private Function ArenaDisarmCallback(ByVal pCallback As LongPtr) As Boolean
 End Function
 
 '*******************************************************************************
-' Phase 16: Hardware-exact W^X CPUID(eax=1) probe for FMA3 (ECX bit 12).
-' Allocates a transient 4 KB page, executes 17 bytes under PAGE_EXECUTE_READ,
-' and immediately VirtualFrees it (identical 17-byte encoding on Win64 & Win32).
+' Unified W^X CPUID + XGETBV(0) Hardware & OS-XSAVE Feature Probe (Win64 & Win32)
+'   bit 0  (0x0001): SSE4.1    bit 1  (0x0002): SSE4.2   bit 2  (0x0004): POPCNT
+'   bit 3  (0x0008): AVX (OS)  bit 4  (0x0010): FMA3     bit 5  (0x0020): BMI1
+'   bit 6  (0x0040): BMI2      bit 7  (0x0080): AVX2     bit 8  (0x0100): AVX512F
+'   bit 9  (0x0200): AVX512DQ  bit 10 (0x0400): AVX512BW bit 11 (0x0800): AVX512VL
+'   bit 12 (0x1000): LZCNT     bit 13 (0x2000): OS_AVX512 (XCR0 & 0xE6 == 0xE6)
 '*******************************************************************************
-Private Function ProbeCpuHasFma3() As Boolean
+Private Function ProbeCpuFeatures() As Long
     Dim pPage As LongPtr
     pPage = VirtualAlloc(0, 4096, MEM_COMMIT Or MEM_RESERVE, PAGE_READWRITE)
     If pPage = 0 Then Exit Function
 
-    Dim stub(0 To 17) As Byte
-    stub(0) = &H53                                              ' push rbx / ebx
-    stub(1) = &HB8: stub(2) = 1: stub(3) = 0: stub(4) = 0: stub(5) = 0 ' mov eax, 1
-    stub(6) = &HF:  stub(7) = &HA2                              ' cpuid
-    stub(8) = &H89: stub(9) = &HC8                              ' mov eax, ecx
-    stub(10) = &HC1: stub(11) = &HE8: stub(12) = 12             ' shr eax, 12 (FMA3 bit)
-    stub(13) = &H83: stub(14) = &HE0: stub(15) = 1              ' and eax, 1
-    stub(16) = &H5B                                             ' pop rbx / ebx
-    stub(17) = &HC3                                             ' ret
+    Dim b(0 To 511) As Byte
+    Dim p As Long: p = 0
+    ' push ebx; push esi; push edi; xor esi, esi; xor eax, eax; cpuid; mov edi, eax; cmp edi, 1
+    RtEmitHex b, p, "53 56 57 31 F6 31 C0 0F A2 89 C7 83 FF 01"
+    b(p) = &HF: b(p + 1) = &H82: Dim jDone0 As Long: jDone0 = p + 2: p = p + 6 ' jb .done
+    ' CPUID(1): SSE4.1(19), SSE4.2(20), POPCNT(23), OSXSAVE(27)+AVX(28) -> XGETBV(0)
+    RtEmitHex b, p, "B8 01 00 00 00 0F A2"
+    RtEmitHex b, p, "F7 C1 00 00 08 00 74 03 83 CE 01"          ' SSE4.1
+    RtEmitHex b, p, "F7 C1 00 00 10 00 74 03 83 CE 02"          ' SSE4.2
+    RtEmitHex b, p, "F7 C1 00 00 80 00 74 03 83 CE 04"          ' POPCNT
+    RtEmitHex b, p, "89 CB 89 C8 25 00 00 00 18 3D 00 00 00 18" ' ebx = ecx; check OSXSAVE+AVX
+    b(p) = &H75: Dim jNoXget1 As Long: jNoXget1 = p + 1: p = p + 2
+    RtEmitHex b, p, "31 C9 0F 01 D0 89 C1 83 E1 06 83 F9 06"    ' xgetbv(0); check XCR0[2:1]==3
+    b(p) = &H75: Dim jNoXget2 As Long: jNoXget2 = p + 1: p = p + 2
+    RtEmitHex b, p, "83 CE 08"                                  ' or esi, 0x08 (AVX)
+    RtEmitHex b, p, "F7 C3 00 10 00 00 74 03 83 CE 10"          ' FMA3 (ebx bit 12)
+    RtEmitHex b, p, "25 E6 00 00 00 3D E6 00 00 00"             ' check XCR0 & 0xE6 == 0xE6 (AVX-512 OS state)
+    b(p) = &H75: Dim jNoXget3 As Long: jNoXget3 = p + 1: p = p + 2
+    RtEmitHex b, p, "81 CE 00 20 00 00"                         ' or esi, 0x2000 (OS_AVX512)
+    b(jNoXget1) = CByte(p - (jNoXget1 + 1))
+    b(jNoXget2) = CByte(p - (jNoXget2 + 1))
+    b(jNoXget3) = CByte(p - (jNoXget3 + 1))
 
-    If WxWriteMemory(pPage, 4096, pPage, VarPtr(stub(0)), 18, WX_MODE_CODE_PUBLISH) Then
+    ' CPUID(7, 0): BMI1(3), BMI2(8), AVX2(5), AVX512F(16)/DQ(17)/BW(30)/VL(31)
+    RtEmitHex b, p, "83 FF 07"
+    b(p) = &H72: Dim jExt0 As Long: jExt0 = p + 1: p = p + 2
+    RtEmitHex b, p, "B8 07 00 00 00 31 C9 0F A2"
+    RtEmitHex b, p, "F7 C3 08 00 00 00 74 03 83 CE 20"          ' BMI1
+    RtEmitHex b, p, "F7 C3 00 01 00 00 74 03 83 CE 40"          ' BMI2
+    RtEmitHex b, p, "F7 C6 08 00 00 00"                         ' test esi, AVX
+    b(p) = &H74: Dim jExt1 As Long: jExt1 = p + 1: p = p + 2
+    RtEmitHex b, p, "F7 C3 20 00 00 00 74 06 81 CE 80 00 00 00" ' AVX2
+    RtEmitHex b, p, "F7 C6 00 20 00 00"                         ' test esi, OS_AVX512
+    b(p) = &H74: Dim jExt2 As Long: jExt2 = p + 1: p = p + 2
+    RtEmitHex b, p, "F7 C3 00 00 01 00 74 06 81 CE 00 01 00 00" ' AVX512F
+    RtEmitHex b, p, "F7 C3 00 00 02 00 74 06 81 CE 00 02 00 00" ' AVX512DQ
+    RtEmitHex b, p, "F7 C3 00 00 00 40 74 06 81 CE 00 04 00 00" ' AVX512BW
+    RtEmitHex b, p, "F7 C3 00 00 00 80 74 06 81 CE 00 08 00 00" ' AVX512VL
+    b(jExt0) = CByte(p - (jExt0 + 1))
+    b(jExt1) = CByte(p - (jExt1 + 1))
+    b(jExt2) = CByte(p - (jExt2 + 1))
+
+    ' CPUID(0x80000000 / 0x80000001): LZCNT (ECX bit 5)
+    RtEmitHex b, p, "B8 00 00 00 80 0F A2 3D 01 00 00 80"
+    b(p) = &H72: Dim jDone1 As Long: jDone1 = p + 1: p = p + 2
+    RtEmitHex b, p, "B8 01 00 00 80 0F A2 F7 C1 20 00 00 00"
+    b(p) = &H74: Dim jDone2 As Long: jDone2 = p + 1: p = p + 2
+    RtEmitHex b, p, "81 CE 00 10 00 00"                         ' LZCNT
+    MemLong(VarPtr(b(jDone0))) = p - (jDone0 + 4)
+    b(jDone1) = CByte(p - (jDone1 + 1))
+    b(jDone2) = CByte(p - (jDone2 + 1))
+    RtEmitHex b, p, "89 F0 5F 5E 5B C3"                         ' mov eax, esi; pop edi; pop esi; pop ebx; ret
+
+    If WxWriteMemory(pPage, 4096, pPage, VarPtr(b(0)), p, WX_MODE_CODE_PUBLISH) Then
         Dim vt0 As Integer, p0 As LongPtr, vRet As Variant
         If DispCallFunc(0, pPage, 4, vbLong, 0, vt0, p0, vRet) = 0 Then
-            ProbeCpuHasFma3 = (CLng(vRet) = 1)
+            ProbeCpuFeatures = CLng(vRet)
         End If
     End If
     Call VirtualFree(pPage, 0, MEM_RELEASE)
@@ -15422,6 +15878,9 @@ End Sub
 ' [10] Native COM callgate probe: calibrates 2-pointer HRESULT VCall (Collection.Count)
 Private Function Canary10_ComGate() As Long
     Dim c As Collection
+    #If Win64 = 0 Then
+        Set c = New Collection
+    #End If
     Canary10_ComGate = c.Count
 End Function
 
@@ -16706,7 +17165,12 @@ Private Function DiscoverSelfTypeLibAndModTI(ByVal pSelfModCtx As LongPtr, _
                         Dim cand As LongPtr: cand = MemLongPtr(UnsignedAdd(q2, o3))
     #End If
                 If cand <> 0 And (Not IsInVbe(cand)) And IsReadableMem(cand, 4 * PTR_SIZE) Then
-                    If IsInVbe(MemLongPtr(cand)) Then
+                    Dim pCandVtbl As LongPtr: pCandVtbl = MemLongPtr(cand)
+                    Dim vtblOk As Boolean: vtblOk = False
+                    If IsInVbe(pCandVtbl) And IsReadableMem(pCandVtbl, 3 * PTR_SIZE) Then
+                        vtblOk = IsInVbe(MemLongPtr(pCandVtbl)) And IsInVbe(MemLongPtr(UnsignedAdd(pCandVtbl, PTR_SIZE))) And IsInVbe(MemLongPtr(UnsignedAdd(pCandVtbl, 2 * PTR_SIZE)))
+                    End If
+                    If vtblOk Then
                         Dim pTLib As LongPtr: pTLib = 0
                         Dim okTL As Boolean: okTL = False
                         If useFc Then
@@ -17007,7 +17471,7 @@ End Sub
 Private Sub InitWin32OpcodeTable()
     ' Complete 32-bit VBE7.DLL / VBA6 P-Code ISA table (verified empirically across all 39 Canaries + EdgeCls/EdgeBas)
     m_opBos = 0: m_opStop = W32Op(&HFC, &HC2): m_opBranch = &H1E: m_opBranchF = &H1C: m_opLitPtr = &HF5: m_opStPtr = &H71
-    m_opLdVarAddr = &H4: m_opFLdPr = &H8: m_opExitSub = &H13: m_opBasExitVoid = &H14: m_opBasExitBase = 0
+    m_opLdVarAddr = &H4: m_opFLdPr = &H8: m_opExitSub = &H13: m_opBasExitVoid = &H13: m_opBasExitBase = 0
     m_opBasExitVar = W32Op(&HFD, &H95): m_opBasExitRec = W32Op(&HFE, &H9E): m_opLdUI1 = W32Op(&HFC, &HE0): m_opLdI2 = &H6B
     m_opLdI4 = &H6C: m_opLdR4 = &H6E: m_opLdR8 = &H6F: m_opLdCy = &H6D: m_opStR4 = &H73: m_opStR8 = &H74: m_opStCy = &H72
     m_opLdRfI4 = &H80: m_opLitR4 = &HF9: m_opLitR8 = &HFA: m_opLdBstr = &H6C: m_opStStrCopy = &H43: m_opStStrMove = &H31
@@ -17928,6 +18392,7 @@ Private Function CalibrateAnchorProbe(ByVal pStub As LongPtr) As Boolean
     ' Scan stub for candidate pRTMI pointers
     Dim off As Long
     For off = 0 To 96
+        If Not IsReadableMem(UnsignedAdd(pStub, off), 10) Then Exit For
         Dim candRtmi As LongPtr: candRtmi = 0
         #If Win64 Then
             If MemByte(pStub + off) = &H48 And MemByte(pStub + off + 1) = &HBA Then
@@ -18034,9 +18499,19 @@ Private Function ExtractRtmiFromStub(ByVal pStub As LongPtr) As LongPtr
                 If (Not IsInVbe(candPre)) And IsReadableMem(UnsignedAdd(candPre, m_offExHdr), PTR_SIZE) Then
                     Dim preExHdr As LongPtr: preExHdr = MemLongPtr(UnsignedAdd(candPre, m_offExHdr))
                     If preExHdr <> 0 Then
-                        If (Not IsInVbe(preExHdr)) And IsReadableMem(preExHdr, 16) Then
-                            ExtractRtmiFromStub = candPre
-                            Exit Function
+                        If (Not IsInVbe(preExHdr)) And IsReadableMem(preExHdr, IIf(m_offCbCode > 0, m_offCbCode + 4, 16)) Then
+                            If MemLongPtr(preExHdr) <> 0 Then
+                                If m_offCbCode <= 0 Then
+                                    ExtractRtmiFromStub = candPre
+                                    Exit Function
+                                Else
+                                    Dim preCb As Long: preCb = MemLong(UnsignedAdd(preExHdr, m_offCbCode))
+                                    If preCb > 0 And preCb < &H100000 Then
+                                        ExtractRtmiFromStub = candPre
+                                        Exit Function
+                                    End If
+                                End If
+                            End If
                         End If
                     End If
                 End If
@@ -18821,15 +19296,19 @@ End Function
 Private Sub InitPhase4HelperAddresses()
     Dim hK32Init As LongPtr: hK32Init = FastGetModuleHandleW("kernel32.dll")
     Dim pIsProcFeat As LongPtr
-    If hK32Init <> 0 Then pIsProcFeat = FastGetProcAddress(hK32Init, "IsProcessorFeaturePresent")
+    If hK32Init <> 0 Then
+        pIsProcFeat = FastGetProcAddress(hK32Init, "IsProcessorFeaturePresent")
+        m_pCompareStringW = FastGetProcAddress(hK32Init, "CompareStringW")
+    End If
     #If Win64 Then
         m_hasSse2 = True
     #Else
         m_hasSse2 = CallIsProcessorFeaturePresent(pIsProcFeat, PF_XMMI64_INSTRUCTIONS_AVAILABLE)
     #End If
-    m_hasAvx = m_hasSse2 And CallIsProcessorFeaturePresent(pIsProcFeat, PF_AVX_INSTRUCTIONS_AVAILABLE)
-    m_hasAvx2 = m_hasAvx And CallIsProcessorFeaturePresent(pIsProcFeat, PF_AVX2_INSTRUCTIONS_AVAILABLE)
-    m_hasFma3 = m_hasAvx And ProbeCpuHasFma3()
+    m_cpuFeatures = ProbeCpuFeatures()
+    m_hasAvx = m_hasSse2 And ((m_cpuFeatures And &H8&) <> 0) And CallIsProcessorFeaturePresent(pIsProcFeat, PF_AVX_INSTRUCTIONS_AVAILABLE)
+    m_hasAvx2 = m_hasAvx And ((m_cpuFeatures And &H80&) <> 0) And CallIsProcessorFeaturePresent(pIsProcFeat, PF_AVX2_INSTRUCTIONS_AVAILABLE)
+    m_hasFma3 = m_hasAvx And ((m_cpuFeatures And &H10&) <> 0)
 
     If m_hVbe7 <> 0 Then
         m_pRtcCharValueBstr = FastGetProcAddress(m_hVbe7, "rtcCharValueBstr")
@@ -18996,11 +19475,12 @@ Private Sub InitPhase4HelperAddresses()
         m_pCrtLog = FastGetProcAddress(hCrt, "log")
         m_pCrtPow = FastGetProcAddress(hCrt, "pow")
     End If
+    m_rtcHashBuilt = False
 End Sub
 
 Private Sub SetX86ExportOverrides(ByRef exports32() As Long)
     Dim i As Long
-    For i = 0 To 63
+    For i = 0 To UBound(m_x86Exports)
         If i >= LBound(exports32) And i <= UBound(exports32) Then
             m_x86Exports(i) = exports32(i)
         Else
@@ -19096,7 +19576,7 @@ Private Function GetVbeRtcErrObj(Optional ByVal forX64 As Boolean = True) As Lon
     If (Not forX64) And PTR_SIZE = 8 And (Not m_x86OvrActive) Then
         GetVbeRtcErrObj = &H75420000
     Else
-        GetVbeRtcErrObj = PickHelperPtr(m_pRtcErrObj, 59, forX64)
+        GetVbeRtcErrObj = PickHelperPtr(m_pRtcErrObj, 72, forX64)
     End If
 End Function
 Private Function GetVbeRtDecFromVar(Optional ByVal forX64 As Boolean = True) As LongPtr
@@ -19116,6 +19596,7 @@ Private Function GetErrOVftLastDll() As Long: GetErrOVftLastDll = m_oVftErrLastD
 Private Function GetErrLastDllOffset() As Long: GetErrLastDllOffset = m_offErrLastDll: End Function
 Private Function GetK32GetLastError(Optional ByVal forX64 As Boolean = True) As LongPtr: GetK32GetLastError = PickHelperPtr(m_pGetLastError, 61, forX64): End Function
 Private Function GetK32SetLastError(Optional ByVal forX64 As Boolean = True) As LongPtr: GetK32SetLastError = PickHelperPtr(m_pSetLastError, 62, forX64): End Function
+Private Function GetK32CompareStringW(Optional ByVal forX64 As Boolean = True) As LongPtr: GetK32CompareStringW = PickHelperPtr(m_pCompareStringW, 73, forX64): End Function
 Private Function GetOrCreateSaveLastDllStub(ByVal pCallerModCtx As LongPtr, Optional ByVal forX64 As Boolean = True) As LongPtr
     If m_opSaveLastDllErr <= 0 Then Exit Function
     Dim dArgs(0 To 0) As JITTypeKind
@@ -19193,6 +19674,15 @@ Public Function HostSupportsAvx() As Boolean
 End Function
 Public Function HostSupportsAvx2() As Boolean: HostSupportsAvx2 = HostSupportsAvx() And m_hasAvx2: End Function
 Public Function HostSupportsFma3() As Boolean: HostSupportsFma3 = HostSupportsAvx() And m_hasFma3: End Function
+Public Function HostSupportsAvx512F() As Boolean
+    If Not m_isCalibrated Then EnsureCalibrated
+    HostSupportsAvx512F = HostSupportsAvx2() And ((m_cpuFeatures And &H100&) <> 0)
+End Function
+Private Function HostSupportsSse41() As Boolean: HostSupportsSse41 = HostSupportsSse2() And ((m_cpuFeatures And &H1&) <> 0): End Function
+Private Function HostSupportsBmi1() As Boolean: HostSupportsBmi1 = ((m_cpuFeatures And &H20&) <> 0): End Function
+Private Function HostSupportsBmi2() As Boolean: HostSupportsBmi2 = ((m_cpuFeatures And &H40&) <> 0): End Function
+Private Function HostSupportsPopcnt() As Boolean: HostSupportsPopcnt = ((m_cpuFeatures And &H4&) <> 0): End Function
+Private Function HostSupportsLzcnt() As Boolean: HostSupportsLzcnt = ((m_cpuFeatures And &H1000&) <> 0): End Function
 Private Sub SetSse2Override(ByVal enableSse2 As Boolean)
     m_sse2OvrActive = True
     m_sse2OvrValue = enableSse2
@@ -21183,8 +21673,10 @@ Private Function BuildVbeMicroStub(ByVal pCallerModCtx As LongPtr, _
     Dim retPtrOff As Long: retPtrOff = curArgOff
     Dim totalCbArgs As Long: totalCbArgs = curArgOff + IIf(returnsObj, PTR_SIZE, 0)
 
-    ' Assemble BOS-free synthetic Excode into byte array
-    Dim exBytes(0 To 255) As Byte
+    ' Assemble BOS-free synthetic Excode into dynamically sized byte array (supports 8D ReDim & 14+ arg Debug.Print/RaiseEvent!)
+    Dim exCap As Long: exCap = 64 + nArgs * 10 + nTailWords * 4
+    If exCap < 256 Then exCap = 256
+    Dim exBytes() As Byte: ReDim exBytes(0 To exCap - 1)
     Dim exPos As Long: exPos = 0
 
     #If Win64 Then
@@ -21309,6 +21801,8 @@ Private Function BuildVbeMicroStub(ByVal pCallerModCtx As LongPtr, _
 
     ' Build ExHdr right at [pMeta + cbExCode]
     Dim pFactExHdr As LongPtr: pFactExHdr = UnsignedAdd(pMeta, cbExCode)
+    Dim cbStkNeed As Long: cbStkNeed = (nArgs + 4) * 16
+    If cbStkNeed < &H80& Then cbStkNeed = &H80&
     #If Win64 Then
         Dim exCopy As Long: exCopy = 56
         Do While exCopy > 16 And Not IsReadableMem(m_pCanaryObjGetExHdr, exCopy)
@@ -21319,7 +21813,7 @@ Private Function BuildVbeMicroStub(ByVal pCallerModCtx As LongPtr, _
         MemInt(UnsignedAdd(pFactExHdr, m_offCbArgs)) = CInt(totalCbArgs)
         MemInt(UnsignedAdd(pFactExHdr, m_offCbLocals)) = IIf(returnsObj, PTR_SIZE, 0)
         MemLong(UnsignedAdd(pFactExHdr, m_offCbCode)) = cbExCode
-        MemLong(UnsignedAdd(pFactExHdr, &H10&)) = &H80&  ' Generous 128-byte VBE7 eval stack
+        MemLong(UnsignedAdd(pFactExHdr, &H10&)) = cbStkNeed
         MemLong(UnsignedAdd(pFactExHdr, &H14&)) = 0
         MemLong(UnsignedAdd(pFactExHdr, &H18&)) = 0
         MemLong(UnsignedAdd(pFactExHdr, &H1C&)) = 0
@@ -21333,7 +21827,7 @@ Private Function BuildVbeMicroStub(ByVal pCallerModCtx As LongPtr, _
         MemInt(UnsignedAdd(pFactExHdr, m_offCbArgs)) = CInt(totalCbArgs)
         MemInt(UnsignedAdd(pFactExHdr, m_offCbLocals)) = IIf(returnsObj, 4, 0)
         MemInt(UnsignedAdd(pFactExHdr, m_offCbCode)) = CInt(cbExCode)
-        MemInt(UnsignedAdd(pFactExHdr, m_offCbCode + 2)) = &H40
+        MemInt(UnsignedAdd(pFactExHdr, m_offCbCode + 2)) = CInt(cbStkNeed)
         MemInt(UnsignedAdd(pFactExHdr, &HC)) = 0
         MemInt(UnsignedAdd(pFactExHdr, &HE)) = 0
         MemLongPtr(UnsignedAdd(pFactExHdr, &H10)) = m_hVbe7
@@ -21368,7 +21862,10 @@ Private Function BuildVbeMicroStub(ByVal pCallerModCtx As LongPtr, _
         Dim pProcCallEng As LongPtr: pProcCallEng = m_pComCallEngine
         If pProcCallEng = 0 Then Exit Function
 
-        ReDim stubBytes(0 To 255)
+        Dim nTotalSlots As Long: nTotalSlots = totalCbArgs \ 8
+        Dim stubCap64 As Long: stubCap64 = 96 + nTotalSlots * 16
+        If stubCap64 < 256 Then stubCap64 = 256
+        ReDim stubBytes(0 To stubCap64 - 1)
         ' 0..20: 66 49 0F 6E EC | 48 B8 <g_ebStack> | 48 8B 00 | 4C 8B 20
         MemCopy VarPtr(stubBytes(0)), VarPtr(tmpl(0)), 21
         Dim sp As Long: sp = 21
@@ -21377,7 +21874,6 @@ Private Function BuildVbeMicroStub(ByVal pCallerModCtx As LongPtr, _
         ' mov rax, r12 (49 8B C4)
         stubBytes(sp) = &H49: stubBytes(sp + 1) = &H8B: stubBytes(sp + 2) = &HC4: sp = sp + 3
 
-        Dim nTotalSlots As Long: nTotalSlots = totalCbArgs \ 8
         Dim ai As Long
         For ai = 0 To nTotalSlots - 1
             Dim dstOff As Long: dstOff = ai * 8
@@ -21420,13 +21916,18 @@ Private Function BuildVbeMicroStub(ByVal pCallerModCtx As LongPtr, _
     pPublishedStub = ArenaPublishRawStubWithRtmi(stubBytes, stubLen, IIf(PTR_SIZE = 8, m_pCanaryObjGetStub, 0), pFactRtmi)
     If pPublishedStub = 0 Then Exit Function
 
-    If m_microStubCount <= 511 Then
-        m_microStubModCtx(m_microStubCount) = pCallerModCtx
-        m_microStubKey(m_microStubCount) = cacheKey
-        m_microStubSession(m_microStubCount) = curCookie
-        m_microStubAddr(m_microStubCount) = pPublishedStub
-        m_microStubCount = m_microStubCount + 1
+    If m_microStubCount >= m_microStubCap Then
+        m_microStubCap = IIf(m_microStubCap > 0, m_microStubCap * 2, 128)
+        ReDim Preserve m_microStubModCtx(0 To m_microStubCap - 1)
+        ReDim Preserve m_microStubKey(0 To m_microStubCap - 1)
+        ReDim Preserve m_microStubSession(0 To m_microStubCap - 1)
+        ReDim Preserve m_microStubAddr(0 To m_microStubCap - 1)
     End If
+    m_microStubModCtx(m_microStubCount) = pCallerModCtx
+    m_microStubKey(m_microStubCount) = cacheKey
+    m_microStubSession(m_microStubCount) = curCookie
+    m_microStubAddr(m_microStubCount) = pPublishedStub
+    m_microStubCount = m_microStubCount + 1
     BuildVbeMicroStub = pPublishedStub
 End Function
 
@@ -21688,13 +22189,18 @@ Private Function GetOrCreateVbaClassFactoryStub(ByVal pCallerModCtx As LongPtr, 
     pPublishedStub = ArenaPublishRawStubWithRtmi(stubBytes, stubLen, m_pCanaryObjGetStub, pFactRtmi)
     If pPublishedStub = 0 Then Exit Function
 
-    If m_clsFactoryCount <= UBound(m_clsFactoryStub) Then
-        m_clsFactoryModCtx(m_clsFactoryCount) = pCallerModCtx
-        m_clsFactoryDescIdx(m_clsFactoryCount) = descIdx
-        m_clsFactorySession(m_clsFactoryCount) = curCookie
-        m_clsFactoryStub(m_clsFactoryCount) = pPublishedStub
-        m_clsFactoryCount = m_clsFactoryCount + 1
+    If m_clsFactoryCount >= m_clsFactoryCap Then
+        m_clsFactoryCap = IIf(m_clsFactoryCap > 0, m_clsFactoryCap * 2, 128)
+        ReDim Preserve m_clsFactoryModCtx(0 To m_clsFactoryCap - 1)
+        ReDim Preserve m_clsFactoryDescIdx(0 To m_clsFactoryCap - 1)
+        ReDim Preserve m_clsFactorySession(0 To m_clsFactoryCap - 1)
+        ReDim Preserve m_clsFactoryStub(0 To m_clsFactoryCap - 1)
     End If
+    m_clsFactoryModCtx(m_clsFactoryCount) = pCallerModCtx
+    m_clsFactoryDescIdx(m_clsFactoryCount) = descIdx
+    m_clsFactorySession(m_clsFactoryCount) = curCookie
+    m_clsFactoryStub(m_clsFactoryCount) = pPublishedStub
+    m_clsFactoryCount = m_clsFactoryCount + 1
     GetOrCreateVbaClassFactoryStub = pPublishedStub
 End Function
 
@@ -22076,6 +22582,110 @@ End Function
 ' Inspects a VBE7 TypeLib C-entry thunk (rtc* / VarPtr) and lowers supported
 ' Phase 4 BSTR & math intrinsics to safe inline / oleaut32 / CRT IR ops!
 '*******************************************************************************
+Private Sub RtcHashPut(ByVal pKey As LongPtr, ByVal irOp As Long, ByVal dt As Long, _
+                       Optional ByVal a1 As Long = -1, Optional ByVal a2 As Long = -1, _
+                       Optional ByVal pTgt As LongPtr = 0, Optional ByVal kind As Byte = 0)
+    If pKey = 0 Then Exit Sub
+    Dim lo As Long: lo = MemLong(VarPtr(pKey))
+    Dim slot As Long: slot = ((lo And &HFFFF&) Xor ((lo And &H7FFF0000) \ 65536)) And 255&
+    Dim probe As Long
+    For probe = 0 To 255
+        If m_rtcHashKey(slot) = 0 Or m_rtcHashKey(slot) = pKey Then
+            m_rtcHashKey(slot) = pKey
+            m_rtcHashOp(slot) = irOp
+            m_rtcHashDt(slot) = dt
+            m_rtcHashA1(slot) = a1
+            m_rtcHashA2(slot) = a2
+            m_rtcHashTgt(slot) = pTgt
+            m_rtcHashKind(slot) = kind
+            Exit Sub
+        End If
+        slot = (slot + 1) And 255&
+    Next probe
+End Sub
+
+Private Sub EnsureRtcIntrinsicHash()
+    If m_rtcHashBuilt Then Exit Sub
+    Dim k As Long
+    For k = 0 To 255
+        m_rtcHashKey(k) = 0
+    Next k
+    RtcHashPut m_pVbeVarPtr, 0, 0, -1, -1, m_pVbeVarPtr, 1
+    RtcHashPut m_pRtcCharValueBstr, irAscW, tyI2
+    RtcHashPut m_pRtcMidCharBstr, irMidBstr, tyBstr
+    RtcHashPut m_pRtcLeftCharBstr, irLeftBstr, tyBstr
+    RtcHashPut m_pRtcRightCharBstr, irRightBstr, tyBstr
+    RtcHashPut m_pRtcBstrFromChar, irChrWBstr, tyBstr
+    RtcHashPut m_pRtcSpaceBstr, irSpaceBstr, tyBstr
+    RtcHashPut m_pRtcTrimBstr, irTrimBstr, tyBstr, 0
+    RtcHashPut m_pRtcLeftTrimBstr, irTrimBstr, tyBstr, 1
+    RtcHashPut m_pRtcRightTrimBstr, irTrimBstr, tyBstr, 2
+    If m_pCharUpperBuffW <> 0 Then RtcHashPut m_pRtcUpperCaseBstr, irCaseBstr, tyBstr, 0
+    If m_pCharLowerBuffW <> 0 Then RtcHashPut m_pRtcLowerCaseBstr, irCaseBstr, tyBstr, 1
+    RtcHashPut m_pRtcSqr, irSqr, tyR8
+    If m_pCrtSin <> 0 Then RtcHashPut m_pRtcSin, irMathCrt1, tyR8, 0, 1, m_pCrtSin
+    If m_pCrtCos <> 0 Then RtcHashPut m_pRtcCos, irMathCrt1, tyR8, 0, 2, m_pCrtCos
+    If m_pCrtTan <> 0 Then RtcHashPut m_pRtcTan, irMathCrt1, tyR8, 0, 3, m_pCrtTan
+    If m_pCrtAtan <> 0 Then RtcHashPut m_pRtcAtn, irMathCrt1, tyR8, 0, 4, m_pCrtAtan
+    If m_pCrtLog <> 0 Then RtcHashPut m_pRtcLog, irMathCrt1, tyR8, 1, 6, m_pCrtLog
+    If m_pCrtExp <> 0 Then RtcHashPut m_pRtcExp, irMathCrt1, tyR8, 2, 5, m_pCrtExp
+    RtcHashPut m_pRtcInStrRev, irInStrRev, tyI4
+    RtcHashPut m_pRtcReplace, irReplaceBstr, tyBstr
+    RtcHashPut m_pRtcStrReverse, irStrReverse, tyBstr
+    RtcHashPut m_pRtcVarType, irVarPred, tyI4, 0
+    RtcHashPut m_pRtcIsEmpty, irVarPred, tyBool, 1
+    RtcHashPut m_pRtcIsNull, irVarPred, tyBool, 2
+    RtcHashPut m_pRtcIsError, irVarPred, tyBool, 3
+    RtcHashPut m_pRtcIsArray, irVarPred, tyBool, 4
+    RtcHashPut m_pRtcIsMissing, irVarPred, tyBool, 5
+    If m_pVarR8FromStr <> 0 Then RtcHashPut m_pRtcIsNumeric, irVarPred, tyBool, 6
+    RtcHashPut m_pRtcErrObj, irRtcErrObj, tyPtr
+    RtcHashPut m_pRtcLeftCharVar, irVarStrIntrinsic, tyVoid, 0
+    RtcHashPut m_pRtcRightCharVar, irVarStrIntrinsic, tyVoid, 1
+    RtcHashPut m_pRtcMidCharVar, irVarStrIntrinsic, tyVoid, 2
+    RtcHashPut m_pRtcTrimVar, irVarStrIntrinsic, tyVoid, 3
+    RtcHashPut m_pRtcLeftTrimVar, irVarStrIntrinsic, tyVoid, 4
+    RtcHashPut m_pRtcRightTrimVar, irVarStrIntrinsic, tyVoid, 5
+    If m_pCharUpperBuffW <> 0 Then RtcHashPut m_pRtcUpperCaseVar, irVarStrIntrinsic, tyVoid, 6
+    If m_pCharLowerBuffW <> 0 Then RtcHashPut m_pRtcLowerCaseVar, irVarStrIntrinsic, tyVoid, 7
+    RtcHashPut m_pRtcSpaceVar, irVarStrIntrinsic, tyVoid, 8
+    If m_pMultiByteToWideChar <> 0 Then RtcHashPut m_pRtcVarBstrFromAnsi, irVarStrIntrinsic, tyVoid, 9
+    RtcHashPut m_pRtcVarBstrFromChar, irVarStrIntrinsic, tyVoid, 10
+    If m_pMultiByteToWideChar <> 0 Then
+        RtcHashPut m_pRtcStringVar, irVarStrIntrinsic, tyVoid, 11
+        RtcHashPut m_pRtcBstrFromAnsi, irChrAnsiBstr, tyBstr
+        RtcHashPut m_pRtcStringBstr, irStringBstr, tyBstr
+    End If
+    If m_pVarRound <> 0 Then RtcHashPut m_pRtcRound, irRoundVar, tyVoid
+    If m_pVarFormat <> 0 Then
+        RtcHashPut m_pRtcVarFromFormatVar, irFormatVar, tyVoid, 0
+        RtcHashPut m_pRtcBstrFromFormatVar, irFormatVar, tyBstr, 1
+    End If
+    RtcHashPut m_pRtcCVErrFromVar, irCVErrVar, tyVoid
+    RtcHashPut m_pRtcArray, irArrayVar, tyVoid
+    RtcHashPut m_pRtcSplit, irSplitVar, tyVoid
+    If m_pClsidFromProgId <> 0 And m_pCoCreateInstance <> 0 Then
+        RtcHashPut m_pRtcCreateObject2, irVarStrIntrinsic, tyVoid, 12, -1, 0, 2
+    End If
+    If m_pWideCharToMultiByte <> 0 Then RtcHashPut m_pRtcAnsiValueBstr, irAscAnsi, tyI2
+    RtcHashPut m_pRtcByteValueBstr, irAscByte, tyUI1
+    RtcHashPut m_pRtcBstrFromByte, irChrByteBstr, tyBstr
+    RtcHashPut m_pRtcVarBstrFromByte, irVarStrIntrinsic, tyVoid, 13
+    RtcHashPut m_pRtcImmediateIf, irIIfVar, tyVoid
+    RtcHashPut m_pRtcIsDate, irVarPred, tyBool, 7
+    RtcHashPut m_pRtcIsObject, irVarPred, tyBool, 8
+    RtcHashPut m_pRtcRgb, irRgb, tyI4
+    RtcHashPut m_pRtcGetErl, irErl, tyI4, -1, -1, 0, 3
+    RtcHashPut m_pRtcLeftBstr, irByteSubstr, tyBstr, 0
+    RtcHashPut m_pRtcRightBstr, irByteSubstr, tyBstr, 1
+    RtcHashPut m_pRtcMidBstr, irByteSubstr, tyBstr, 2
+    RtcHashPut m_pRtcLeftVar, irVarStrIntrinsic, tyVoid, 14
+    RtcHashPut m_pRtcRightVar, irVarStrIntrinsic, tyVoid, 15
+    RtcHashPut m_pRtcMidVar, irVarStrIntrinsic, tyVoid, 16
+    RtcHashPut m_pRtDecFromVar, irCDecVar, tyVoid
+    m_rtcHashBuilt = True
+End Sub
+
 Private Function TryLowerVbeRtcIntrinsic(ByRef m As JITMethodIR, ByRef inst As JITIRInst) As Boolean
     If m.pExHdr = 0 Or m_offModDeclareTbl <= 0 Or inst.arg1 < 0 Then Exit Function
     Dim pModCtx As LongPtr: pModCtx = MemLongPtr(m.pExHdr)
@@ -22088,209 +22698,41 @@ Private Function TryLowerVbeRtcIntrinsic(ByRef m As JITMethodIR, ByRef inst As J
     Dim pRtc As LongPtr: pRtc = ExtractTypeLibThunkTarget(pThunk)
     If pRtc = 0 Then Exit Function
 
-    If pRtc = m_pVbeVarPtr And m_pVbeVarPtr <> 0 Then
-        inst.targetAddr = m_pVbeVarPtr
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcCharValueBstr And m_pRtcCharValueBstr <> 0 Then
-        inst.op = irAscW: inst.dataType = tyI2
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcMidCharBstr And m_pRtcMidCharBstr <> 0 Then
-        inst.op = irMidBstr: inst.dataType = tyBstr
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcLeftCharBstr And m_pRtcLeftCharBstr <> 0 Then
-        inst.op = irLeftBstr: inst.dataType = tyBstr
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcRightCharBstr And m_pRtcRightCharBstr <> 0 Then
-        inst.op = irRightBstr: inst.dataType = tyBstr
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcBstrFromChar And m_pRtcBstrFromChar <> 0 Then
-        inst.op = irChrWBstr: inst.dataType = tyBstr
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcSpaceBstr And m_pRtcSpaceBstr <> 0 Then
-        inst.op = irSpaceBstr: inst.dataType = tyBstr
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcTrimBstr And m_pRtcTrimBstr <> 0 Then
-        inst.op = irTrimBstr: inst.dataType = tyBstr: inst.arg1 = 0
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcLeftTrimBstr And m_pRtcLeftTrimBstr <> 0 Then
-        inst.op = irTrimBstr: inst.dataType = tyBstr: inst.arg1 = 1
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcRightTrimBstr And m_pRtcRightTrimBstr <> 0 Then
-        inst.op = irTrimBstr: inst.dataType = tyBstr: inst.arg1 = 2
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcUpperCaseBstr And m_pRtcUpperCaseBstr <> 0 And m_pCharUpperBuffW <> 0 Then
-        inst.op = irCaseBstr: inst.dataType = tyBstr: inst.arg1 = 0
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcLowerCaseBstr And m_pRtcLowerCaseBstr <> 0 And m_pCharLowerBuffW <> 0 Then
-        inst.op = irCaseBstr: inst.dataType = tyBstr: inst.arg1 = 1
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcSqr And m_pRtcSqr <> 0 Then
-        inst.op = irSqr: inst.dataType = tyR8
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcSin And m_pRtcSin <> 0 And m_pCrtSin <> 0 Then
-        inst.op = irMathCrt1: inst.dataType = tyR8: inst.arg1 = 0: inst.arg2 = 1: inst.targetAddr = m_pCrtSin
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcCos And m_pRtcCos <> 0 And m_pCrtCos <> 0 Then
-        inst.op = irMathCrt1: inst.dataType = tyR8: inst.arg1 = 0: inst.arg2 = 2: inst.targetAddr = m_pCrtCos
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcTan And m_pRtcTan <> 0 And m_pCrtTan <> 0 Then
-        inst.op = irMathCrt1: inst.dataType = tyR8: inst.arg1 = 0: inst.arg2 = 3: inst.targetAddr = m_pCrtTan
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcAtn And m_pRtcAtn <> 0 And m_pCrtAtan <> 0 Then
-        inst.op = irMathCrt1: inst.dataType = tyR8: inst.arg1 = 0: inst.arg2 = 4: inst.targetAddr = m_pCrtAtan
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcLog And m_pRtcLog <> 0 And m_pCrtLog <> 0 Then
-        inst.op = irMathCrt1: inst.dataType = tyR8: inst.arg1 = 1: inst.arg2 = 6: inst.targetAddr = m_pCrtLog
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcExp And m_pRtcExp <> 0 And m_pCrtExp <> 0 Then
-        inst.op = irMathCrt1: inst.dataType = tyR8: inst.arg1 = 2: inst.arg2 = 5: inst.targetAddr = m_pCrtExp
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcInStrRev And m_pRtcInStrRev <> 0 Then
-        inst.op = irInStrRev: inst.dataType = tyI4
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcReplace And m_pRtcReplace <> 0 Then
-        inst.op = irReplaceBstr: inst.dataType = tyBstr
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcStrReverse And m_pRtcStrReverse <> 0 Then
-        inst.op = irStrReverse: inst.dataType = tyBstr
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcVarType And m_pRtcVarType <> 0 Then
-        inst.op = irVarPred: inst.dataType = tyI4: inst.arg1 = 0
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcIsEmpty And m_pRtcIsEmpty <> 0 Then
-        inst.op = irVarPred: inst.dataType = tyBool: inst.arg1 = 1
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcIsNull And m_pRtcIsNull <> 0 Then
-        inst.op = irVarPred: inst.dataType = tyBool: inst.arg1 = 2
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcIsError And m_pRtcIsError <> 0 Then
-        inst.op = irVarPred: inst.dataType = tyBool: inst.arg1 = 3
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcIsArray And m_pRtcIsArray <> 0 Then
-        inst.op = irVarPred: inst.dataType = tyBool: inst.arg1 = 4
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcIsMissing And m_pRtcIsMissing <> 0 Then
-        inst.op = irVarPred: inst.dataType = tyBool: inst.arg1 = 5
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcIsNumeric And m_pRtcIsNumeric <> 0 And m_pVarR8FromStr <> 0 Then
-        inst.op = irVarPred: inst.dataType = tyBool: inst.arg1 = 6
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcErrObj And m_pRtcErrObj <> 0 Then
-        inst.op = irRtcErrObj: inst.dataType = tyPtr
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcLeftCharVar And m_pRtcLeftCharVar <> 0 Then
-        inst.op = irVarStrIntrinsic: inst.dataType = tyVoid: inst.arg1 = 0
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcRightCharVar And m_pRtcRightCharVar <> 0 Then
-        inst.op = irVarStrIntrinsic: inst.dataType = tyVoid: inst.arg1 = 1
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcMidCharVar And m_pRtcMidCharVar <> 0 Then
-        inst.op = irVarStrIntrinsic: inst.dataType = tyVoid: inst.arg1 = 2
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcTrimVar And m_pRtcTrimVar <> 0 Then
-        inst.op = irVarStrIntrinsic: inst.dataType = tyVoid: inst.arg1 = 3
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcLeftTrimVar And m_pRtcLeftTrimVar <> 0 Then
-        inst.op = irVarStrIntrinsic: inst.dataType = tyVoid: inst.arg1 = 4
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcRightTrimVar And m_pRtcRightTrimVar <> 0 Then
-        inst.op = irVarStrIntrinsic: inst.dataType = tyVoid: inst.arg1 = 5
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcUpperCaseVar And m_pRtcUpperCaseVar <> 0 And m_pCharUpperBuffW <> 0 Then
-        inst.op = irVarStrIntrinsic: inst.dataType = tyVoid: inst.arg1 = 6
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcLowerCaseVar And m_pRtcLowerCaseVar <> 0 And m_pCharLowerBuffW <> 0 Then
-        inst.op = irVarStrIntrinsic: inst.dataType = tyVoid: inst.arg1 = 7
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcSpaceVar And m_pRtcSpaceVar <> 0 Then
-        inst.op = irVarStrIntrinsic: inst.dataType = tyVoid: inst.arg1 = 8
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcVarBstrFromAnsi And m_pRtcVarBstrFromAnsi <> 0 And m_pMultiByteToWideChar <> 0 Then
-        inst.op = irVarStrIntrinsic: inst.dataType = tyVoid: inst.arg1 = 9
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcVarBstrFromChar And m_pRtcVarBstrFromChar <> 0 Then
-        inst.op = irVarStrIntrinsic: inst.dataType = tyVoid: inst.arg1 = 10
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcStringVar And m_pRtcStringVar <> 0 And m_pMultiByteToWideChar <> 0 Then
-        inst.op = irVarStrIntrinsic: inst.dataType = tyVoid: inst.arg1 = 11
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcBstrFromAnsi And m_pRtcBstrFromAnsi <> 0 And m_pMultiByteToWideChar <> 0 Then
-        inst.op = irChrAnsiBstr: inst.dataType = tyBstr
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcStringBstr And m_pRtcStringBstr <> 0 And m_pMultiByteToWideChar <> 0 Then
-        inst.op = irStringBstr: inst.dataType = tyBstr
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcRound And m_pRtcRound <> 0 And m_pVarRound <> 0 Then
-        inst.op = irRoundVar: inst.dataType = tyVoid
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcVarFromFormatVar And m_pRtcVarFromFormatVar <> 0 And m_pVarFormat <> 0 Then
-        inst.op = irFormatVar: inst.dataType = tyVoid: inst.arg1 = 0
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcBstrFromFormatVar And m_pRtcBstrFromFormatVar <> 0 And m_pVarFormat <> 0 Then
-        inst.op = irFormatVar: inst.dataType = tyBstr: inst.arg1 = 1
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcCVErrFromVar And m_pRtcCVErrFromVar <> 0 Then
-        inst.op = irCVErrVar: inst.dataType = tyVoid
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcArray And m_pRtcArray <> 0 Then
-        inst.op = irArrayVar: inst.dataType = tyVoid
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcSplit And m_pRtcSplit <> 0 Then
-        inst.op = irSplitVar: inst.dataType = tyVoid
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcCreateObject2 And m_pRtcCreateObject2 <> 0 And m_pClsidFromProgId <> 0 And m_pCoCreateInstance <> 0 And inst.arg2 = (3 * PTR_SIZE) Then
-        inst.op = irVarStrIntrinsic: inst.dataType = tyVoid: inst.arg1 = 12
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcAnsiValueBstr And m_pRtcAnsiValueBstr <> 0 And m_pWideCharToMultiByte <> 0 Then
-        inst.op = irAscAnsi: inst.dataType = tyI2
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcByteValueBstr And m_pRtcByteValueBstr <> 0 Then
-        inst.op = irAscByte: inst.dataType = tyUI1
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcBstrFromByte And m_pRtcBstrFromByte <> 0 Then
-        inst.op = irChrByteBstr: inst.dataType = tyBstr
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcVarBstrFromByte And m_pRtcVarBstrFromByte <> 0 Then
-        inst.op = irVarStrIntrinsic: inst.dataType = tyVoid: inst.arg1 = 13
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcImmediateIf And m_pRtcImmediateIf <> 0 Then
-        inst.op = irIIfVar: inst.dataType = tyVoid
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcIsDate And m_pRtcIsDate <> 0 Then
-        inst.op = irVarPred: inst.dataType = tyBool: inst.arg1 = 7
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcIsObject And m_pRtcIsObject <> 0 Then
-        inst.op = irVarPred: inst.dataType = tyBool: inst.arg1 = 8
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcRgb And m_pRtcRgb <> 0 Then
-        inst.op = irRgb: inst.dataType = tyI4
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcGetErl And m_pRtcGetErl <> 0 Then
-        inst.op = irErl: inst.dataType = tyI4
-        m.hasLineNumbers = True
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcLeftBstr And m_pRtcLeftBstr <> 0 Then
-        inst.op = irByteSubstr: inst.dataType = tyBstr: inst.arg1 = 0
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcRightBstr And m_pRtcRightBstr <> 0 Then
-        inst.op = irByteSubstr: inst.dataType = tyBstr: inst.arg1 = 1
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcMidBstr And m_pRtcMidBstr <> 0 Then
-        inst.op = irByteSubstr: inst.dataType = tyBstr: inst.arg1 = 2
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcLeftVar And m_pRtcLeftVar <> 0 Then
-        inst.op = irVarStrIntrinsic: inst.dataType = tyVoid: inst.arg1 = 14
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcRightVar And m_pRtcRightVar <> 0 Then
-        inst.op = irVarStrIntrinsic: inst.dataType = tyVoid: inst.arg1 = 15
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtcMidVar And m_pRtcMidVar <> 0 Then
-        inst.op = irVarStrIntrinsic: inst.dataType = tyVoid: inst.arg1 = 16
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf pRtc = m_pRtDecFromVar And m_pRtDecFromVar <> 0 Then
-        inst.op = irCDecVar: inst.dataType = tyVoid
-        TryLowerVbeRtcIntrinsic = True
-    ElseIf IsInVbe(pRtc) Then
+    If Not m_rtcHashBuilt Then EnsureRtcIntrinsicHash
+    Dim loR As Long: loR = MemLong(VarPtr(pRtc))
+    Dim slot As Long: slot = ((loR And &HFFFF&) Xor ((loR And &H7FFF0000) \ 65536)) And 255&
+    Dim probe As Long
+    For probe = 0 To 255
+        Dim hk As LongPtr: hk = m_rtcHashKey(slot)
+        If hk = 0 Then Exit For
+        If hk = pRtc Then
+            Dim hKind As Byte: hKind = m_rtcHashKind(slot)
+            If hKind = 1 Then
+                inst.targetAddr = m_rtcHashTgt(slot)
+                TryLowerVbeRtcIntrinsic = True
+                Exit Function
+            ElseIf hKind = 2 Then
+                If inst.arg2 = (3 * PTR_SIZE) Then
+                    inst.op = m_rtcHashOp(slot): inst.dataType = m_rtcHashDt(slot): inst.arg1 = m_rtcHashA1(slot)
+                    TryLowerVbeRtcIntrinsic = True
+                    Exit Function
+                End If
+                Exit For
+            Else
+                inst.op = m_rtcHashOp(slot)
+                inst.dataType = m_rtcHashDt(slot)
+                If m_rtcHashA1(slot) >= 0 Then inst.arg1 = m_rtcHashA1(slot)
+                If m_rtcHashA2(slot) >= 0 Then inst.arg2 = m_rtcHashA2(slot)
+                If m_rtcHashTgt(slot) <> 0 Then inst.targetAddr = m_rtcHashTgt(slot)
+                If hKind = 3 Then m.hasLineNumbers = True
+                TryLowerVbeRtcIntrinsic = True
+                Exit Function
+            End If
+        End If
+        slot = (slot + 1) And 255&
+    Next probe
+
+    If IsInVbe(pRtc) Then
         ' Universal VBE7!rtc* TypeLib C-entry passthrough (Format*, DateAdd/Diff/Part/Serial,
         ' Year..Weekday, Now/Date/Time/Timer, Val, Str*, Hex*, Oct*, Choose, Switch, TypeName,
         ' Randomize/Rnd, Filter, StrConv, Environ*, Financial SLN/SYD/PMT/FV/PV/Rate, etc.):
@@ -22525,8 +22967,10 @@ End Function
 Private Function InvokeVbeDllResolverX64(ByVal pDllDesc As LongPtr, _
                                          ByVal pCachedSlot As LongPtr, _
                                          ByVal pResolver As LongPtr) As LongPtr
-    If m_pDllResolverStub = 0 Then
+    Dim curDllCookie As Long: curDllCookie = GetLiveSessionCookie()
+    If m_pDllResolverStub = 0 Or m_dllResolverSession <> curDllCookie Then
         If Not EnsureArenaInitialized() Then Exit Function
+        curDllCookie = GetLiveSessionCookie()
         ' 19-byte SEH-compliant helper:
         '   55                      push rbp
         '   48 89 E5                mov  rbp, rsp
@@ -22546,6 +22990,7 @@ Private Function InvokeVbeDllResolverX64(ByVal pDllDesc As LongPtr, _
         Dim dummyConst() As Byte, dummyReloc() As Long
         m_pDllResolverStub = ArenaPublishCode(stub, 19, dummyConst, 0, dummyReloc, dummyReloc, 0, 11, 32)
         If m_pDllResolverStub = 0 Then Exit Function
+        m_dllResolverSession = curDllCookie
     End If
 
     Dim vArgs(0 To 2) As Variant, pArgs(0 To 2) As LongPtr, vtArgs(0 To 2) As Integer, vRet As Variant
@@ -23183,20 +23628,13 @@ Private Function InspectBasModule(ByVal moduleName As String, _
     InspectBasModule = True
 End Function
 
-Private Function ReadBasModuleSignatures(ByVal moduleName As String, _
-                                        ByVal contextObject As Object, _
-                                        ByRef outMethods() As JITMethodIR, _
-                                        ByRef outCount As Long, _
-                                        ByVal populateCode As Boolean, _
-                                        Optional ByRef outModuleKey As LongPtr = 0, _
-                                        Optional ByRef origRtmiAddrs As Variant, _
-                                        Optional ByRef origExHdrAddrs As Variant, _
-                                        Optional ByVal origCount As Long = 0, _
-                                        Optional ByVal retainTypeInfo As Boolean = False, _
-                                        Optional ByRef outOwnerTI As LongPtr = 0, _
-                                        Optional ByVal filterRtmi As LongPtr = 0, _
-                                        Optional ByVal knownTiIdx As Long = -1, _
-                                        Optional ByVal pKnownTLib As LongPtr = 0) As Boolean
+Private Function ReadBasModuleSignatures(ByVal moduleName As String, ByVal contextObject As Object, _
+    ByRef outMethods() As JITMethodIR, ByRef outCount As Long, ByVal populateCode As Boolean, _
+    Optional ByRef outModuleKey As LongPtr = 0, Optional ByRef origRtmiAddrs As Variant, _
+    Optional ByRef origExHdrAddrs As Variant, Optional ByVal origCount As Long = 0, _
+    Optional ByVal retainTypeInfo As Boolean = False, Optional ByRef outOwnerTI As LongPtr = 0, _
+    Optional ByVal filterRtmi As LongPtr = 0, Optional ByVal knownTiIdx As Long = -1, _
+    Optional ByVal pKnownTLib As LongPtr = 0) As Boolean
     outCount = 0
     outModuleKey = 0
     outOwnerTI = 0
@@ -25013,16 +25451,18 @@ Private Function IsPodRecordTypeInfo(ByVal pRecTI As LongPtr, ByVal cVars As Lon
                             fieldOk = True
                         Case VT_USERDEFINED_C
                             Dim subRecBytes As Long: subRecBytes = 0
+                            Dim subIsMgd As Boolean: subIsMgd = False
                             Dim subTk As JITTypeKind
-                            subTk = ResolveUserDefinedType(pRecTI, MemLong(VarPtr(cArrElem.unionPtr)), False, subRecBytes)
-                            fieldOk = (subTk = tyI4 Or (subTk = tyPtr And subRecBytes > 0))
+                            subTk = ResolveUserDefinedType(pRecTI, MemLong(VarPtr(cArrElem.unionPtr)), False, subRecBytes, subIsMgd)
+                            fieldOk = (subTk = tyI4 Or (subTk = tyPtr And subRecBytes > 0 And (Not subIsMgd)))
                     End Select
                 End If
             Case VT_USERDEFINED_C
                 Dim nestedBytes As Long: nestedBytes = 0
+                Dim nestedIsMgd As Boolean: nestedIsMgd = False
                 Dim nestedTk As JITTypeKind
-                nestedTk = ResolveUserDefinedType(pRecTI, MemLong(VarPtr(edField.tdesc.unionPtr)), False, nestedBytes)
-                fieldOk = (nestedTk = tyI4 Or (nestedTk = tyPtr And nestedBytes > 0))
+                nestedTk = ResolveUserDefinedType(pRecTI, MemLong(VarPtr(edField.tdesc.unionPtr)), False, nestedBytes, nestedIsMgd)
+                fieldOk = (nestedTk = tyI4 Or (nestedTk = tyPtr And nestedBytes > 0 And (Not nestedIsMgd)))
         End Select
         ' ITypeInfo::ReleaseVarDesc(pVD) -> slot 21
         vArgs(0) = pVD: vtArgs(0) = vbLongPtr: pArgs(0) = VarPtr(vArgs(0))
@@ -25147,9 +25587,12 @@ Private Sub AppendEligibleFriendSlots(ByVal pDisp As LongPtr, _
     Dim ta As TYPEATTR_HDR
     MemCopy VarPtr(ta), pTA, LenB(ta)
     Dim cbVft As Long: cbVft = CLng(ta.cbSizeVft) And &HFFFF&
+    Dim maxSlot As Long: maxSlot = (cbVft \ PTR_SIZE) - 1
+    If maxSlot > 4095 Then maxSlot = 4095
+    Dim tiSeenCap As Long: tiSeenCap = IIf(maxSlot > 511, maxSlot, 511)
 
     ' Record all oVft slots present in ITypeInfo (including restricted COM methods)
-    Dim tiSeen(0 To 511) As Boolean
+    Dim tiSeen() As Boolean: ReDim tiSeen(0 To tiSeenCap)
     Dim i As Long
     For i = 0 To ta.cFuncs - 1
         Dim pFD As LongPtr: pFD = 0
@@ -25167,7 +25610,7 @@ Private Sub AppendEligibleFriendSlots(ByVal pDisp As LongPtr, _
             Dim fd As FUNCDESC_UDT
             MemCopy VarPtr(fd), pFD, LenB(fd)
             Dim sIdx As Long: sIdx = fd.oVft \ PTR_SIZE
-            If sIdx >= 0 And sIdx <= 511 Then tiSeen(sIdx) = True
+            If sIdx >= 0 And sIdx <= tiSeenCap Then tiSeen(sIdx) = True
             If useFcF Then
                 fcF.oVft = 20 * PTR_SIZE: fcF.nArgs = 1: fcF.a0 = pFD: InvokeFastCall fcF
             Else
@@ -25184,9 +25627,6 @@ Private Sub AppendEligibleFriendSlots(ByVal pDisp As LongPtr, _
         DispCallFunc pTI, 19 * PTR_SIZE, CC_STDCALL, vbEmpty, 1, vtArgs(0), pArgs(0), vRet
     End If
     If ownsTI Then ReleaseComObj pTI
-
-    Dim maxSlot As Long: maxSlot = (cbVft \ PTR_SIZE) - 1
-    If maxSlot > 511 Then maxSlot = 511
 
     ' Exponential capacity growth avoids O(N^2) ReDim Preserve deep-copying on huge classes (e.g. 600+ Friend/Private slots)
     Dim outCap As Long: outCap = outCount
@@ -25683,6 +26123,35 @@ Private Sub DetectX64FriendFloatParams(ByVal pStub As LongPtr, ByRef m As JITMet
             End If
         End If
     Next off
+    ' 2. Secondary: scan method Excode for ByVal Single/Double loads at stack-passed parameter offsets (>= 32)
+    If m.pCode <> 0 And m.cbCode >= 12 And m.paramCount > 3 Then
+        Dim ep As Long: ep = 0
+        Do While ep + 2 <= m.cbCode
+            Dim eOpc As Long: eOpc = ReadU16(m.pCode + ep)
+            If eOpc < 0 Or eOpc > MAX_OPCODE Then Exit Do
+            If Not m_opTable(eOpc).isValid Then Exit Do
+            Dim eEnc As JITOperandEncoding: eEnc = m_opTable(eOpc).encoding
+            Dim eIr As JITOpc: eIr = m_opTable(eOpc).irOp
+            If eEnc = encI32 And (ep + 6) <= m.cbCode Then
+                If eIr = irLdVal And (m_opTable(eOpc).dataType = tyR4 Or m_opTable(eOpc).dataType = tyR8) Then
+                    Dim pOffF As Long: pOffF = MemLong(m.pCode + ep + 2)
+                    If pOffF >= 32 Then
+                        Dim fi As Long
+                        For fi = 3 To m.paramCount - 1
+                            If m.params(fi).frameOffset = pOffF And m.params(fi).valType <> tyVariant Then
+                                m.params(fi).isByRef = False
+                                m.params(fi).valType = m_opTable(eOpc).dataType
+                                Exit For
+                            End If
+                        Next fi
+                    End If
+                End If
+            End If
+            Dim eStp As Long: eStp = GetExcodeStepBytes(m.pCode, m.cbCode, ep, eEnc)
+            If eStp <= 0 Then Exit Do
+            ep = ep + eStp
+        Loop
+    End If
 End Sub
 #End If
 
@@ -26252,11 +26721,11 @@ Private Function DecodeReDimFields(ByRef m As JITMethodIR, ByRef inst As JITIRIn
             m.isEligible = False: m.fallbackReason = "ReDim Object() outside 1D..8D subset": Exit Function
         End If
         inst.op = irReDimObj
-        inst.arg1 = rdDims Or (rdFeat * &H10000&)
+        inst.arg1 = rdDims Or ((rdFeat And &H7FFF&) * &H10000&) Or IIf((rdFeat And &H8000&) <> 0, &H80000000, 0&)
         inst.arg2 = IIf(inst.srcType = tyI2, 1, 0)
         inst.valBits64Lo = rdVt
     ElseIf rdVt = &HFFFF& Then
-        If rdDims < 1 Or rdDims > 8 Or rdCbElem <= 0 Then
+        If rdDims < 1 Or rdDims > 8 Or rdCbElem <= 0 Or rdCbElem > &H7FFF& Then
             m.isEligible = False: m.fallbackReason = "ReDim POD UDT() outside 1D..8D subset": Exit Function
         End If
         inst.op = irReDimUdtPod
@@ -26451,6 +26920,7 @@ Private Sub DecodeMethodToIR(ByRef m As JITMethodIR, _
     m.enumLocalCount = 0
     m.fixedArrCount = 0
     m.jumpTargetCount = 0
+    m.namedArgCount = 0
     m.hasLocalOnError = False
     m.hasGoSub = False
     ReadFixedArraysFromExHdr m
@@ -26600,7 +27070,10 @@ Private Sub DecodeMethodToIR(ByRef m As JITMethodIR, _
                     inst.dataType = tyVariant
                     inst.arg1 = m.retPtrFrameOff
                     inst.arg2 = m_exWords(wPos + 1) And &HFFFF&
-                ElseIf opIr = irCopyRecord Or opIr = irInitRec Or opIr = irLSetUdt Then
+                ElseIf opIr = irCopyRecord Or opIr = irInitRec Or opIr = irLSetUdt _
+                       Or opIr = irLdFixedStr Or opIr = irStFixedStr _
+                       Or opIr = irRSetFixedStr Or opIr = irNewObj Or opIr = irAutoNewObj _
+                       Or opIr = irHostGlobalPre Then
                     inst.arg1 = m_exWords(wPos + 1) And &HFFFF&
                 Else
                     inst.arg1 = CLng(m_exWords(wPos + 1))
@@ -27836,6 +28309,11 @@ Private Sub DecodeMethodToIR(ByRef m As JITMethodIR, _
                         inst.dataType = basRet32
                     End If
                 ElseIf inst.rawOpcode = &HA& Then
+                    ' Try exact VBE7!rtc* intrinsic lowering BEFORE speculative 0x0A return-type lookahead!
+                    ' Universal IsInVbe(pRtc) passthrough keeps inst.op = irCallDeclare without setting
+                    ' inst.dataType, so it still requires the 0x0A void/R4/R8 return-type lookahead.
+                    Call TryLowerVbeRtcIntrinsic(m, inst)
+                    If inst.op = irCallDeclare Then
                     ' Win32 0x0A (ImpAdCallNonVirt) is shared by BOTH void/VARIANT-out rtc* calls AND x87 ST(0) Single/Double calls!
                     Dim isVoid0A As Boolean: isVoid0A = False
                     Dim isR40A As Boolean: isR40A = False
@@ -27846,8 +28324,6 @@ Private Sub DecodeMethodToIR(ByRef m As JITMethodIR, _
                     If nxtPos0A < m.cbCode Then
                         Dim nb0A As Long: nb0A = MemByte(UnsignedAdd(m.pCode, nxtPos0A))
                         If nb0A = &H4 Then
-                            ' Win32 float-returning 0x0A leaves result in ST(0) and is always followed by a float consumer or PushFpR4/R8 (0x37/0x39),
-                            ' never directly by 0x04 FLdRfVar (which loads a VARIANT* out-param or ParamArray local for EraseArr after rtcChoose/Switch/etc.)!
                             isVoid0A = True
                         ElseIf nb0A = &H0 Or nb0A = &H2 Or nb0A = &H35 Or nb0A = &H36 Or nb0A = &H32 Or nb0A = &H2F _
                                Or nb0A = &H1A Or nb0A = &H29 Or nb0A = &H1E Or (nb0A >= &H13 And nb0A <= &H18) Then
@@ -27870,6 +28346,7 @@ Private Sub DecodeMethodToIR(ByRef m As JITMethodIR, _
                         inst.dataType = tyVoid
                     ElseIf isR40A Then
                         inst.dataType = tyR4
+                    End If
                     End If
                 End If
             End If
@@ -28420,20 +28897,23 @@ TruncatedErr:
 End Sub
 
 Private Sub ValidateAndMarkJumpTargets(ByRef m As JITMethodIR)
-    ' Build O(instCount) direct byteOffset -> instIdx table (immune to byteOffset = -1 from FreeStrList/FreeVarList!)
+    ' O(instCount) sparse-clear reusable byteOffset -> instIdx table (zero per-method ReDim alloc!)
     Dim maxBo As Long: maxBo = -1
-    Dim k As Long
+    Dim k As Long, boK As Long
     For k = 0 To m.instCount - 1
         If m.insts(k).byteOffset > maxBo Then maxBo = m.insts(k).byteOffset
     Next k
     Dim useTbl As Boolean: useTbl = (maxBo >= 0 And maxBo <= 131072)
-    Dim offToIdx() As Long
     If useTbl Then
-        ReDim offToIdx(0 To maxBo)
+        If m_vjmOffCap <= maxBo Then
+            Dim newVjmCap As Long: newVjmCap = IIf(maxBo < 4096, 4096, maxBo)
+            ReDim m_vjmOffToIdx(0 To newVjmCap)
+            m_vjmOffCap = newVjmCap + 1
+        End If
         For k = 0 To m.instCount - 1
-            Dim boK As Long: boK = m.insts(k).byteOffset
+            boK = m.insts(k).byteOffset
             If boK >= 0 And boK <= maxBo Then
-                If offToIdx(boK) = 0 Then offToIdx(boK) = k + 1
+                If m_vjmOffToIdx(boK) = 0 Then m_vjmOffToIdx(boK) = k + 1
             End If
         Next k
     End If
@@ -28456,7 +28936,7 @@ Private Sub ValidateAndMarkJumpTargets(ByRef m As JITMethodIR)
                     Dim jtOff As Long: jtOff = m.jumpTargets(jtBase + jtIdx)
                     Dim j2 As Long: j2 = -1
                     If useTbl And jtOff >= 0 And jtOff <= maxBo Then
-                        If offToIdx(jtOff) > 0 Then j2 = offToIdx(jtOff) - 1
+                        If m_vjmOffToIdx(jtOff) > 0 Then j2 = m_vjmOffToIdx(jtOff) - 1
                     Else
                         For k = 0 To m.instCount - 1
                             If m.insts(k).byteOffset = jtOff Then j2 = k: Exit For
@@ -28467,7 +28947,7 @@ Private Sub ValidateAndMarkJumpTargets(ByRef m As JITMethodIR)
                     Else
                         m.isEligible = False
                         m.fallbackReason = "Unresolved On GoTo/GoSub target +0x" & Hex$(jtOff) & " from +0x" & Hex$(m.insts(i).byteOffset)
-                        Exit Sub
+                        GoTo CleanVjm
                     End If
                 Next jtIdx
         End Select
@@ -28475,7 +28955,7 @@ Private Sub ValidateAndMarkJumpTargets(ByRef m As JITMethodIR)
         If targetOff >= 0 Then
             Dim j As Long: j = -1
             If useTbl And targetOff >= 0 And targetOff <= maxBo Then
-                If offToIdx(targetOff) > 0 Then j = offToIdx(targetOff) - 1
+                If m_vjmOffToIdx(targetOff) > 0 Then j = m_vjmOffToIdx(targetOff) - 1
             Else
                 For k = 0 To m.instCount - 1
                     If m.insts(k).byteOffset = targetOff Then j = k: Exit For
@@ -28486,10 +28966,17 @@ Private Sub ValidateAndMarkJumpTargets(ByRef m As JITMethodIR)
             Else
                 m.isEligible = False
                 m.fallbackReason = "Unresolved branch target +0x" & Hex$(targetOff) & " from +0x" & Hex$(m.insts(i).byteOffset)
-                Exit Sub
+                GoTo CleanVjm
             End If
         End If
     Next i
+CleanVjm:
+    If useTbl Then
+        For k = 0 To m.instCount - 1
+            boK = m.insts(k).byteOffset
+            If boK >= 0 And boK <= maxBo Then m_vjmOffToIdx(boK) = 0
+        Next k
+    End If
 End Sub
 
 '*******************************************************************************
@@ -29139,19 +29626,20 @@ Private Sub FinalizePhase4IR(ByRef m As JITMethodIR)
 
     ' Reserve synthetic heap SAFEARRAY* tracking slots for any BSTR/Variant/large local fixed-size arrays
     Dim fxIdx As Long
-    Dim synthSaOff As Long: synthSaOff = -(m.cbLocals + 256)
+    Dim synthSaBase As Long: synthSaBase = (m.cbLocals + 7) And Not 7
     For fxIdx = 0 To m.fixedArrCount - 1
         Dim fxTotalBytes As Long: fxTotalBytes = m.fixedArrs(fxIdx).totalBytes
         If m.fixedArrs(fxIdx).elemVt = VT_BSTR_C Or m.fixedArrs(fxIdx).elemVt = VT_VARIANT_C _
            Or m.fixedArrs(fxIdx).elemVt = VT_DISPATCH_C Or m.fixedArrs(fxIdx).elemVt = VT_UNKNOWN_C _
            Or fxTotalBytes > 2048 Then
-            m.fixedArrs(fxIdx).heapSlotOff = synthSaOff
-            AddUniqueSlot m.saLocals, m.saLocalCount, synthSaOff
-            synthSaOff = synthSaOff - 8
+            synthSaBase = synthSaBase + 8
+            m.fixedArrs(fxIdx).heapSlotOff = 0 - synthSaBase
+            AddUniqueSlot m.saLocals, m.saLocalCount, 0 - synthSaBase
         Else
             m.fixedArrs(fxIdx).heapSlotOff = 0
         End If
     Next fxIdx
+    If synthSaBase > m.cbLocals Then m.cbLocals = synthSaBase
     If m.retIsObj Then
         AddUniqueSlot m.objLocals, m.objLocalCount, GetRetLocalSlotOff(tyPtr, (PTR_SIZE = 8))
     End If
@@ -29446,6 +29934,18 @@ Private Sub FinalizePhase4IR(ByRef m As JITMethodIR)
             End If
         Next i
     #End If
+
+    ' Strip any field-0 slots owned by a managed UDT (m.recLocals frees all fields via RecAssign(pZero))
+    If m.recLocalCount > 0 Then
+        Dim riDed As Long
+        For riDed = 0 To m.recLocalCount - 1
+            Dim rOffDed As Long: rOffDed = m.recLocals(riDed).frameOff
+            RemoveSlotsInRange m.bstrLocals, m.bstrLocalCount, rOffDed, rOffDed
+            RemoveSlotsInRange m.varLocals, m.varLocalCount, rOffDed, rOffDed
+            RemoveSlotsInRange m.objLocals, m.objLocalCount, rOffDed, rOffDed
+            RemoveSlotsInRange m.saLocals, m.saLocalCount, rOffDed, rOffDed
+        Next riDed
+    End If
 
     ' Phase 10: For managed UDT by-value returns (irExitRecord), transfer ownership of every field inside
     '           [retSrcOff .. retSrcOff + cbUdt - 1] to the caller by excluding those slots from epilogue cleanup!
@@ -30675,9 +31175,15 @@ Private Function VisibleWriteKind(ByVal op As JITOpc) As Long
         Case irStByRef, irArrSt1D, irMemStOff, irRfStOff, irExtGlobSt
             VisibleWriteKind = 1
         Case irCopyRecord, irRecAssign, irLSetUdt, irRecAnsiConv, irInitRec, _
-             irStFixedStr, irRSetFixedStr, irVarIdxStore, irArrStVarIdx, irArrSt1DVarObj, _
-             irMemStVarMove, irMemStVarCopy, irFilePutGet, irFileStreamIO, _
-             irAssignTypedSA, irAssignUdtArr, irCopySafeArray
+             irStFixedStr, irRSetFixedStr, _
+             irMidStmtBstr, irMidBStmtBstr, irMidStmtVar, _
+             irVarIdxStore, irArrStVarIdx, irArrSt1DVarObj, _
+             irMemStVarMove, irMemStVarCopy, irStRfVarCopy, irStRfVarMove, irStRfVarObj, _
+             irStRfStrCopy, irStRfStrMove, irRfStStrCopy, irRfStStrMove, _
+             irStRfObjCopy, irStRfObjMove, irVarSet, _
+             irFilePutGet, irFileStreamIO, _
+             irAssignTypedSA, irAssignUdtArr, irCopySafeArray, irEraseArr, irEraseUdtArr, _
+             irReDim1D, irReDimND, irReDimObj, irReDimUdtPod, irReDimUdtManaged, irReDimVar
             VisibleWriteKind = 2
     End Select
 End Function
@@ -34162,19 +34668,26 @@ Private Sub SimplifyCfgAndDceIR(ByRef m As JITMethodIR)
     If m.instCount < 2 Or m.hasLocalOnError Or m.hasLineNumbers Or m.hasGoSub Then Exit Sub
 
     Dim n As Long: n = m.instCount
-    Dim maxOff As Long: maxOff = 0
     Dim i As Long
+    ' Open-addressed hash table mapping byteOffset -> first IR index (handles arbitrary synthetic inliner offsets >= 1MB!)
+    Dim htCap As Long: htCap = 64
+    Do While htCap < n * 2: htCap = htCap * 2: Loop
+    Dim htMask As Long: htMask = htCap - 1
+    Dim htKey() As Long: ReDim htKey(0 To htCap - 1)
+    Dim htVal() As Long: ReDim htVal(0 To htCap - 1)
+    For i = 0 To htCap - 1: htKey(i) = -1: htVal(i) = -1: Next i
+    Dim hPos As Long, boH As Long
     For i = 0 To n - 1
-        If m.insts(i).byteOffset > maxOff Then maxOff = m.insts(i).byteOffset
-    Next i
-    If maxOff <= 0 Or maxOff > 131072 Then Exit Sub
-
-    Dim offToIdx() As Long
-    ReDim offToIdx(0 To maxOff)
-    For i = 0 To maxOff: offToIdx(i) = -1: Next i
-    For i = 0 To n - 1
-        If m.insts(i).byteOffset >= 0 And m.insts(i).byteOffset <= maxOff Then
-            If offToIdx(m.insts(i).byteOffset) < 0 Then offToIdx(m.insts(i).byteOffset) = i
+        boH = m.insts(i).byteOffset
+        If boH >= 0 Then
+            hPos = (boH Xor (boH \ 16)) And htMask
+            Do While htKey(hPos) <> -1 And htKey(hPos) <> boH
+                hPos = (hPos + 1) And htMask
+            Loop
+            If htKey(hPos) = -1 Then
+                htKey(hPos) = boH
+                htVal(hPos) = i
+            End If
         End If
     Next i
 
@@ -34187,8 +34700,10 @@ Private Sub SimplifyCfgAndDceIR(ByRef m As JITMethodIR)
             Dim curOff As Long: curOff = m.insts(i).arg1
             Dim hop As Long
             For hop = 1 To 8
-                If curOff < 0 Or curOff > maxOff Then Exit For
-                Dim tIdx As Long: tIdx = offToIdx(curOff)
+                If curOff < 0 Then Exit For
+                hPos = (curOff Xor (curOff \ 16)) And htMask
+                Do While htKey(hPos) <> -1 And htKey(hPos) <> curOff: hPos = (hPos + 1) And htMask: Loop
+                Dim tIdx As Long: tIdx = IIf(htKey(hPos) = curOff, htVal(hPos), -1)
                 If tIdx < 0 Then Exit For
                 ' Advance over empty BOS/NOP markers to see if the target immediately branches unconditionally
                 Dim sIdx As Long: sIdx = tIdx
@@ -34251,8 +34766,10 @@ Private Sub SimplifyCfgAndDceIR(ByRef m As JITMethodIR)
                 Dim ojK As Long
                 For ojK = 0 To ojC - 1
                     Dim ojO As Long: ojO = m.jumpTargets(ojS + ojK)
-                    If ojO >= 0 And ojO <= maxOff Then
-                        Dim ojT As Long: ojT = offToIdx(ojO)
+                    If ojO >= 0 Then
+                        hPos = (ojO Xor (ojO \ 16)) And htMask
+                        Do While htKey(hPos) <> -1 And htKey(hPos) <> ojO: hPos = (hPos + 1) And htMask: Loop
+                        Dim ojT As Long: ojT = IIf(htKey(hPos) = ojO, htVal(hPos), -1)
                         If ojT >= 0 And Not reach(ojT) Then
                             reach(ojT) = True: q(qTail) = ojT: qTail = qTail + 1
                         End If
@@ -34264,8 +34781,10 @@ Private Sub SimplifyCfgAndDceIR(ByRef m As JITMethodIR)
                 reach(u + 1) = True: q(qTail) = u + 1: qTail = qTail + 1
             End If
         End If
-        If brTgt >= 0 And brTgt <= maxOff Then
-            Dim bIdx As Long: bIdx = offToIdx(brTgt)
+        If brTgt >= 0 Then
+            hPos = (brTgt Xor (brTgt \ 16)) And htMask
+            Do While htKey(hPos) <> -1 And htKey(hPos) <> brTgt: hPos = (hPos + 1) And htMask: Loop
+            Dim bIdx As Long: bIdx = IIf(htKey(hPos) = brTgt, htVal(hPos), -1)
             If bIdx >= 0 And Not reach(bIdx) Then
                 reach(bIdx) = True: q(qTail) = bIdx: qTail = qTail + 1
             End If
@@ -34300,13 +34819,17 @@ Private Sub SimplifyCfgAndDceIR(ByRef m As JITMethodIR)
                         Dim jK2 As Long
                         For jK2 = 0 To jC2 - 1
                             Dim jO2 As Long: jO2 = m.jumpTargets(jS2 + jK2)
-                            If jO2 >= 0 And jO2 <= maxOff Then
-                                If offToIdx(jO2) >= 0 Then m.insts(offToIdx(jO2)).isJumpTarget = True
+                            If jO2 >= 0 Then
+                                hPos = (jO2 Xor (jO2 \ 16)) And htMask
+                                Do While htKey(hPos) <> -1 And htKey(hPos) <> jO2: hPos = (hPos + 1) And htMask: Loop
+                                If htKey(hPos) = jO2 And htVal(hPos) >= 0 Then m.insts(htVal(hPos)).isJumpTarget = True
                             End If
                         Next jK2
                 End Select
-                If jtOff >= 0 And jtOff <= maxOff Then
-                    If offToIdx(jtOff) >= 0 Then m.insts(offToIdx(jtOff)).isJumpTarget = True
+                If jtOff >= 0 Then
+                    hPos = (jtOff Xor (jtOff \ 16)) And htMask
+                    Do While htKey(hPos) <> -1 And htKey(hPos) <> jtOff: hPos = (hPos + 1) And htMask: Loop
+                    If htKey(hPos) = jtOff And htVal(hPos) >= 0 Then m.insts(htVal(hPos)).isJumpTarget = True
                 End If
             End If
         Next i
@@ -34801,8 +35324,14 @@ Private Sub HoistLoopInvariantsIR(ByRef m As JITMethodIR)
                         bodyOk = False: Exit For
                     Case irStVal, irLdVarAddr, irForInit, irForStepInit, irNext, irNextStep, _
                          irBoxVar, irFreeVar, irVarBinOp, irVarCmpOp, irVarUnaryOp, irVarIdxElem
-                        If m.insts(k).arg1 <> 0 And wLocCnt < 128 Then
-                            writtenLocs(wLocCnt) = m.insts(k).arg1: wLocCnt = wLocCnt + 1
+                        If m.insts(k).arg1 <> 0 Then
+                            If Not IsInOffsetArray(writtenLocs, wLocCnt, m.insts(k).arg1) Then
+                                If wLocCnt < 128 Then
+                                    writtenLocs(wLocCnt) = m.insts(k).arg1: wLocCnt = wLocCnt + 1
+                                Else
+                                    bodyOk = False: Exit For
+                                End If
+                            End If
                         End If
                     Case irMemStOff
                         If m.insts(k).arg1 > 0 And StoreBaseIsMe(m, k) Then
@@ -34966,14 +35495,45 @@ NextLicmK:
             Loop
 
             If hCnt > 0 Then
-                ' Splice pre-header immediately before hdr (keeping hdr as jump target!) and rewrite loop body
+                ' For pure non-trapping hoists on a For loop, splice BEFORE the For statement's irBos
+                ' so m.insts(hdr - 1) remains irForInit/irForStepInit for SIMD/BCE/PrescanConstForSteps!
+                Dim spliceIdx As Long: spliceIdx = hdr
+                If isForLoop Then
+                    Dim allPureH As Boolean: allPureH = True
+                    For h = 0 To hCnt - 1
+                        If hKind(h) = 3 Then
+                            allPureH = False: Exit For
+                        ElseIf hKind(h) = 5 Then
+                            Dim hOp5 As JITOpc: hOp5 = m_hoistInst2(h).op
+                            If hOp5 = irFDiv Or ((Not m_unchecked) And (hOp5 = irAdd Or hOp5 = irSub Or hOp5 = irMul)) Then
+                                allPureH = False: Exit For
+                            End If
+                        End If
+                    Next h
+                    If allPureH Then
+                        Dim fbIdx As Long: fbIdx = hdr - 1
+                        Dim fbOk As Boolean: fbOk = True
+                        Do While fbIdx > 0 And m.insts(fbIdx).op <> irBos
+                            If m.insts(fbIdx).isJumpTarget Or OpCanRunOtherCode(m.insts(fbIdx).op) Or VisibleWriteKind(m.insts(fbIdx).op) > 0 Then
+                                fbOk = False: Exit Do
+                            End If
+                            If m.insts(fbIdx).op = irStVal Then fbOk = False: Exit Do
+                            fbIdx = fbIdx - 1
+                        Loop
+                        If fbOk And fbIdx >= 0 And m.insts(fbIdx).op = irBos Then
+                            If fbIdx = 0 Or (Not m.insts(fbIdx).isJumpTarget) Then
+                                spliceIdx = fbIdx
+                            End If
+                        End If
+                    End If
+                End If
                 Dim preCount As Long: preCount = 0
                 For h = 0 To hCnt - 1: preCount = preCount + hLen(h) + 1: Next h
                 Dim outI() As JITIRInst
                 ReDim outI(0 To m.instCount + preCount)
                 Dim nOut As Long: nOut = 0
 
-                For k = 0 To hdr - 1
+                For k = 0 To spliceIdx - 1
                     outI(nOut) = m.insts(k): nOut = nOut + 1
                 Next k
                 For h = 0 To hCnt - 1
@@ -34988,6 +35548,9 @@ NextLicmK:
                     outI(nOut).dataType = hTk(h): outI(nOut).arg1 = hLoc(h)
                     nOut = nOut + 1
                 Next h
+                For k = spliceIdx To hdr - 1
+                    outI(nOut) = m.insts(k): nOut = nOut + 1
+                Next k
                 k = hdr
                 Do While k <= backIdx
                     If replIdx(k) >= 0 Then
@@ -35042,7 +35605,6 @@ Private Function FindIrIdxByByteOff(ByRef m As JITMethodIR, ByVal targetOff As L
         ElseIf bo > targetOff Then
             hi = mid - 1
         Else
-            ' Walk left to first instruction with this byteOffset (prefer jump target)
             Do While mid > 0
                 If m.insts(mid - 1).byteOffset = targetOff Then mid = mid - 1 Else Exit Do
             Loop
@@ -35050,6 +35612,14 @@ Private Function FindIrIdxByByteOff(ByRef m As JITMethodIR, ByVal targetOff As L
             Exit Function
         End If
     Loop
+    ' Safe linear fallback when inlining/LICM/SROA inserted synthetic or -1 byteOffsets breaking monotonicity
+    Dim lin As Long
+    For lin = 0 To m.instCount - 1
+        If m.insts(lin).byteOffset = targetOff Then
+            FindIrIdxByByteOff = lin
+            Exit Function
+        End If
+    Next lin
 End Function
 
 Private Function ComputeLoopDepths(ByRef m As JITMethodIR, ByRef outDepth() As Long) As Boolean
@@ -35388,9 +35958,6 @@ Private Function CompileMethodIRCore(ByRef m As JITMethodIR, _
     m_retLocalDisp = GetRetLocalSlotOff(m.retType, m_isX64)
 
     Dim minLocBytes As Long: minLocBytes = m.cbLocals
-    If m.fixedArrCount > 0 Then
-        minLocBytes = m.cbLocals + 256 + (m.fixedArrCount * 8) + 16
-    End If
     Dim localsAligned As Long
     localsAligned = ((minLocBytes + 15) And Not 15)
     If localsAligned < 16 Then localsAligned = 16
@@ -35911,6 +36478,59 @@ Private Function CompileMethodIRCore(ByRef m As JITMethodIR, _
                 m_irToNativePos(idx + 1) = m_pos
                 EmitForNextPeephole m.insts(idx).arg1, m.insts(idx + 1), idx + 1
                 idx = idx + 2
+                GoTo NextIter
+            End If
+        End If
+
+        ' Peephole 1b: Constant-exponent irPow (x^2, x^3, x^0.5, x^-1) -> inline SSE2 (30x-50x faster than CRT pow!)
+        If m_vsp >= 1 And (idx + 1) < m.instCount Then
+            Dim powExpHi As Long: powExpHi = 0
+            Dim powConsume As Long: powConsume = 0
+            If m.insts(idx).op = irLitR8 And m.insts(idx).valBits64Lo = 0 _
+               And m.insts(idx + 1).op = irPow And (Not m.insts(idx + 1).isJumpTarget) Then
+                powExpHi = m.insts(idx).valBits64Hi: powConsume = 2
+            ElseIf (idx + 2) < m.instCount Then
+                If (m.insts(idx).op = irLitI2 Or m.insts(idx).op = irLitI4) _
+                   And m.insts(idx + 1).op = irCast And m.insts(idx + 1).dataType = tyR8 _
+                   And (Not m.insts(idx + 1).isJumpTarget) _
+                   And m.insts(idx + 2).op = irPow And (Not m.insts(idx + 2).isJumpTarget) Then
+                    Select Case m.insts(idx).arg1
+                        Case 2:  powExpHi = &H40000000: powConsume = 3
+                        Case 3:  powExpHi = &H40080000: powConsume = 3
+                        Case -1: powExpHi = &HBFF00000: powConsume = 3
+                    End Select
+                End If
+            End If
+            If powConsume > 0 And (powExpHi = &H40000000 Or powExpHi = &H40080000 Or powExpHi = &H3FE00000 Or powExpHi = &HBFF00000) Then
+                EnsureTosInReg
+                EnsureTosFloatPromoted tyR8
+                m_irToNativePos(idx + 1) = m_pos
+                If powConsume = 3 Then m_irToNativePos(idx + 2) = m_pos
+                If powExpHi = &H40000000 Then
+                    EmitB4 &HF2, &HF, &H59, &HC0                        ' mulsd xmm0, xmm0 (x^2)
+                    If Not m_unchecked Then EmitCheckFloatInfinity tyR8
+                ElseIf powExpHi = &H40080000 Then
+                    EmitHex "F2 0F 10 C8 F2 0F 59 C0 F2 0F 59 C1"       ' movsd xmm1,xmm0; mulsd xmm0,xmm0; mulsd xmm0,xmm1 (x^3)
+                    If Not m_unchecked Then EmitCheckFloatInfinity tyR8
+                ElseIf powExpHi = &H3FE00000 Then
+                    EmitHex "66 0F 57 C9 66 0F 2E C1"                   ' xorpd xmm1,xmm1; ucomisd xmm0,xmm1
+                    EmitJccFixup &H8A, fkErrInvalidCall                 ' jp  .err5 (NaN)
+                    EmitJccFixup &H82, fkErrInvalidCall                 ' jb  .err5 (x < 0)
+                    EmitB4 &HF2, &HF, &H51, &HC0                        ' sqrtsd xmm0, xmm0 (x^0.5)
+                Else
+                    EmitHex "66 0F 57 C9 66 0F 2E C1"                   ' xorpd xmm1,xmm1; ucomisd xmm0,xmm1
+                    EmitJccFixup &H8A, fkErrInvalidCall                 ' jp  .err5 (NaN)
+                    EmitJccFixup &H84, fkErrInvalidCall                 ' je  .err5 (0^-1 -> Error 5, Fix 46!)
+                    If m_isX64 Then
+                        EmitLoadConstR8X64 1, 0, &H3FF00000, 1
+                    Else
+                        EmitLoadConstR8X86 1, 0, &H3FF00000, 1
+                    End If
+                    EmitHex "F2 0F 5E C8 66 0F 28 C1"                   ' divsd xmm1, xmm0; movapd xmm0, xmm1 (x^-1)
+                    If Not m_unchecked Then EmitCheckFloatInfinity tyR8
+                End If
+                m_vTypes(m_vsp - 1) = tyR8
+                idx = idx + powConsume
                 GoTo NextIter
             End If
         End If
@@ -36932,7 +37552,13 @@ Private Sub EmitVbeGateThunk(ByRef m As JITMethodIR, _
         Else
             dwords = m.cbStackCleanupX86 \ 4
             For d = dwords - 1 To 0 Step -1
-                EmitB2 &HFF, &HB0: EmitI32 (d * 4)                  ' push dword ptr [eax + d*4]
+                If d = 0 And m.tearDelta <> 0 Then
+                    EmitB2 &H8B, &H8                              ' mov  ecx, [eax] (pTearOff)
+                    EmitB2 &H81, &HE9: EmitI32 m.tearDelta        ' sub  ecx, tearDelta (pTearOff -> pPrimary)
+                    EmitB1 &H51                                   ' push ecx
+                Else
+                    EmitB2 &HFF, &HB0: EmitI32 (d * 4)            ' push dword ptr [eax + d*4]
+                End If
             Next d
         End If
         EmitB1 &HE8
@@ -37141,19 +37767,26 @@ Private Sub EmitStackGuard(ByRef m As JITMethodIR)
             Dim posProbe64 As Long: posProbe64 = m_pos
             EmitHex "85 00 48 2D 00 10 00 00 4C 39 D8"
             EmitB1 &H73: EmitB1 CByte((posProbe64 - (m_pos + 1)) And &HFF&) ' jae .probe
+            EmitB3 &H41, &H85, &H3                                  ' test [r11], eax (mandatory final-page probe!)
         Else
             EmitB3 &H8D, &H8C, &H24: EmitI32 -m_frameAlloc          ' lea ecx, [esp - frameAlloc]
             NoteFrameNumber m_pos, True
             Dim posProbe32 As Long: posProbe32 = m_pos
             EmitHex "85 00 2D 00 10 00 00 39 C8"
             EmitB1 &H73: EmitB1 CByte((posProbe32 - (m_pos + 1)) And &HFF&) ' jae .probe
+            EmitB2 &H85, &H1                                        ' test [ecx], eax (mandatory final-page probe!)
         End If
-    Else
+    ElseIf m_frameAlloc >= &H1000& Then
         Dim probe As Long
         For probe = &H1000& To m_frameAlloc Step &H1000&
             If m_isX64 Then EmitB1 &H48
             EmitB3 &H85, &H84, &H24: EmitI32 -probe                 ' test [rsp - probe], rax
         Next probe
+        If (m_frameAlloc And &HFFF&) <> 0 Then
+            If m_isX64 Then EmitB1 &H48
+            EmitB3 &H85, &H84, &H24: EmitI32 -m_frameAlloc          ' test [rsp - frameAlloc], rax
+            NoteFrameNumber m_pos, True
+        End If
     End If
 End Sub
 
@@ -37211,7 +37844,7 @@ Private Sub EmitPrologue(ByRef m As JITMethodIR)
                     Dim fgFldOff As Long: fgFldOff = m.insts(fgIdx + 1).arg1
                     Dim fgBrIdx As Long: fgBrIdx = fgIdx + 2
                     Dim fgExitOnZero As Boolean: fgExitOnZero = False
-                    If m.insts(fgBrIdx).op = irNot And (m.insts(fgBrIdx).dataType = tyI2 Or m.insts(fgBrIdx).dataType = tyBool) Then
+                    If m.insts(fgBrIdx).op = irNot And m.insts(fgIdx + 1).dataType = tyBool Then
                         fgExitOnZero = True
                         fgBrIdx = fgBrIdx + 1
                     End If
@@ -37392,7 +38025,7 @@ Private Sub EmitPrologue(ByRef m As JITMethodIR)
                     Dim fgFldOff32 As Long: fgFldOff32 = m.insts(fgIdx32 + 1).arg1
                     Dim fgBrIdx32 As Long: fgBrIdx32 = fgIdx32 + 2
                     Dim fgExitOnZero32 As Boolean: fgExitOnZero32 = False
-                    If m.insts(fgBrIdx32).op = irNot And (m.insts(fgBrIdx32).dataType = tyI2 Or m.insts(fgBrIdx32).dataType = tyBool) Then
+                    If m.insts(fgBrIdx32).op = irNot And m.insts(fgIdx32 + 1).dataType = tyBool Then
                         fgExitOnZero32 = True
                         fgBrIdx32 = fgBrIdx32 + 1
                     End If
@@ -37523,10 +38156,19 @@ Private Function IsMethodTcoEligible(ByRef m As JITMethodIR) As Boolean
         Case tyVoid, tyUI1, tyI2, tyBool, tyI4, tyI8, tyCy, tyR4, tyR8
         Case Else: Exit Function
     End Select
-    Dim p As Long
+    Dim p As Long, hasByRefP As Boolean: hasByRefP = False
     For p = 0 To m.paramCount - 1
         If (Not m.params(p).isByRef) And m.params(p).valType = tyVariant Then Exit Function
+        If m.params(p).isByRef Then hasByRefP = True
     Next p
+    If hasByRefP Then
+        Dim ti As Long
+        For ti = 0 To m.instCount - 1
+            If m.insts(ti).op = irLdVarAddr And m.insts(ti).arg1 < 0 Then
+                If Not IsSafeForLoopVarAddr(m, ti) Then Exit Function
+            End If
+        Next ti
+    End If
     IsMethodTcoEligible = True
 End Function
 
@@ -37699,9 +38341,13 @@ Private Sub EmitEpilogue(ByRef m As JITMethodIR)
     Dim needFreeLate As Boolean: needFreeLate = m_hasLateCalls
     Dim needFreeRec As Boolean: needFreeRec = (m.recLocalCount > 0)
     Dim needUnlockArr As Boolean: needUnlockArr = (m_lockArrCount > 0)
-    If needFreeBstr Or needFreeSa Or needFreeVar Or needFreeObj Or needFreeEnum Or needFreeLate Or needFreeRec Or needUnlockArr Then
+    Dim needFreeVarScratch As Boolean: needFreeVarScratch = (pVarFree <> 0 And (needFreeVar Or needFreeLate Or m.hasLocalOnError))
+    If needFreeBstr Or needFreeSa Or needFreeVar Or needFreeObj Or needFreeEnum Or needFreeLate Or needFreeRec Or needUnlockArr Or needFreeVarScratch Then
         EmitB1 &H89: EmitModRmBp 0, m_scratchDisp1          ' save HRESULT (eax) in [bp + scratch1]
         Dim s As Long
+        If needFreeVarScratch Then
+            EmitFreeVarAtBpDisp m_varScratchDisp
+        End If
         If needUnlockArr Then
             EmitUnlockAllArrTmps
         End If
@@ -39296,15 +39942,9 @@ Private Sub EmitUnaryOp(ByVal op As JITOpc, ByVal tk As JITTypeKind)
                     EmitHex "F7 DA F7 D8 83 DA 00"
                 End If
             Case tyR4
-                EmitHex "66 0F 7E C0 35 00 00 00 80 66 0F 6E C0"
+                EmitHex "66 0F 76 C9 66 0F 72 F1 1F 0F 57 C1"           ' pure-XMM sign flip (0 GPR<->XMM crossing!)
             Case tyR8
-                If m_isX64 Then
-                    EmitHex "66 48 0F 7E C0 48 B9 00 00 00 00 00 00 00 80 48 31 C8 66 48 0F 6E C0"
-                Else
-                    EmitB3 &HF2, &HF, &H11: EmitModRmBp 0, m_scratchDisp1
-                    EmitB1 &H81: EmitModRmBp 6, m_scratchDisp1 + 4: EmitI32 &H80000000 ' xor dword [scratch+4], 0x80000000
-                    EmitB3 &HF2, &HF, &H10: EmitModRmBp 0, m_scratchDisp1
-                End If
+                EmitHex "66 0F 76 C9 66 0F 73 F1 3F 66 0F 57 C1"        ' pure-XMM sign flip (x64 & x86, 0 stack spills!)
         End Select
     End If
 End Sub
@@ -39954,17 +40594,40 @@ Private Sub EmitCastOp(ByVal sTy As JITTypeKind, ByVal dTy As JITTypeKind)
     ' 2. Currency conversions (x64 & x86)
     If sTy = tyCy Then
         If m_isX64 Then
-            EmitHex "0F 57 C0 F2 48 0F 2A C0"
-            EmitLoadDbl10000IntoXmm1
-            EmitB4 &HF2, &HF, &H5E, &HC1                    ' divsd xmm0, xmm1
-            If dTy = tyR8 Then
-                Exit Sub
-            ElseIf dTy = tyR4 Then
-                EmitB4 &HF2, &HF, &H5A, &HC0                ' cvtsd2ss xmm0, xmm0
-                If Not m_unchecked Then EmitCheckFloatInfinity tyR4
-                Exit Sub
+            If IsFloatType(dTy) Then
+                EmitHex "0F 57 C0 F2 48 0F 2A C0"
+                EmitLoadDbl10000IntoXmm1
+                EmitB4 &HF2, &HF, &H5E, &HC1                    ' divsd xmm0, xmm1
+                If dTy = tyR8 Then
+                    Exit Sub
+                Else
+                    EmitB4 &HF2, &HF, &H5A, &HC0                ' cvtsd2ss xmm0, xmm0
+                    If Not m_unchecked Then EmitCheckFloatInfinity tyR4
+                    Exit Sub
+                End If
             Else
-                sTy = tyR8
+                ' Exact 128-bit magic / 10000 + exact integer Banker's rounding (no >$900.7B Double precision loss!)
+                EmitHex "48 89 C1 48 BA 4B 59 86 38 D6 C5 6D 34 48 F7 EA 48 C1 FA 0B 48 89 C8 48 C1 F8 3F 48 29 C2 48 69 C2 10 27 00 00 48 29 C1"
+                ' rdx = q = trunc(x / 10000), rcx = rem = x - q*10000 (-9999..+9999)
+                EmitHex "48 81 F9 88 13 00 00"                  ' cmp rcx, 5000
+                Dim jCyGt5 As Long: jCyGt5 = EmitJcc8(&H7F)     ' jg .inc
+                Dim jCyLt5 As Long: jCyLt5 = EmitJcc8(&H7C)     ' jl .chk_neg
+                EmitHex "F6 C2 01"                              ' test dl, 1 (halfway: round to even)
+                Dim jCyEvP As Long: jCyEvP = EmitJcc8(&H74)
+                PatchRel8 jCyGt5
+                EmitHex "48 FF C2"                              ' inc rdx
+                Dim jCyDn1 As Long: jCyDn1 = EmitJcc8(&HEB)
+                PatchRel8 jCyLt5
+                EmitHex "48 81 F9 78 EC FF FF"                  ' cmp rcx, -5000
+                Dim jCyLtN5 As Long: jCyLtN5 = EmitJcc8(&H7C)   ' jl .dec
+                Dim jCyGtN5 As Long: jCyGtN5 = EmitJcc8(&H7F)   ' jg .done
+                EmitHex "F6 C2 01"                              ' test dl, 1
+                Dim jCyEvN As Long: jCyEvN = EmitJcc8(&H74)
+                PatchRel8 jCyLtN5
+                EmitHex "48 FF CA"                              ' dec rdx
+                PatchRel8 jCyEvP: PatchRel8 jCyDn1: PatchRel8 jCyGtN5: PatchRel8 jCyEvN
+                EmitB3 &H48, &H89, &HD0                         ' mov rax, rdx
+                sTy = tyI8
             End If
         Else
             EmitB1 &H89: EmitModRmBp 0, m_scratchDisp1
@@ -40169,9 +40832,21 @@ Private Sub EmitConvertFloatToInt64(ByVal fltTy As JITTypeKind)
         EmitB1 &HF2: EmitB4 &H48, &HF, &H2D, &HC0           ' cvtsd2si rax, xmm0
     End If
     If Not m_unchecked Then
-        ' Indefinite integer value 0x8000000000000000 indicates float overflow / NaN / Inf
+        ' Indefinite integer value 0x8000000000000000 indicates overflow / NaN / Inf UNLESS xmm0 == exact -2^63!
         EmitHex "48 B9 00 00 00 00 00 00 00 80 48 39 C8"
-        EmitJccFixup &H84, fkErrOverflow                    ' je .err_overflow
+        Dim jNotMin64 As Long: jNotMin64 = EmitJcc8(&H75)
+        If fltTy = tyR4 Then
+            EmitB1 &HB9: EmitI32 &HDF000000                 ' -2^63 as Single
+            EmitB4 &H66, &HF, &H6E, &HC9                    ' movd xmm1, ecx
+            EmitB3 &HF, &H2E, &HC1                          ' ucomiss xmm0, xmm1
+        Else
+            EmitB2 &H48, &HB9: EmitI32 0: EmitI32 &HC3E00000 ' -2^63 as Double
+            EmitB1 &H66: EmitB4 &H48, &HF, &H6E, &HC9       ' movq xmm1, rcx
+            EmitB4 &H66, &HF, &H2E, &HC1                    ' ucomisd xmm0, xmm1
+        End If
+        EmitJccFixup &H8A, fkErrOverflow                    ' jp .err_overflow (NaN)
+        EmitJccFixup &H85, fkErrOverflow                    ' jne .err_overflow
+        PatchRel8 jNotMin64
     End If
 End Sub
 
@@ -40586,6 +41261,7 @@ Private Sub EmitForNextPeephole(ByVal varVbeOff As Long, ByRef nextInst As JITIR
         Else
             EmitB3 &H83, &HC0, 1                            ' add eax, 1
             EmitJccFixup &H80, fkErrOverflow
+            If m_isX64 Then EmitB3 &H48, &H63, &HC0         ' movsxd rax, eax (keep promoted GPR sign-extended!)
         End If
         EmitStoreTosToVarOrBp varVbeOff, tk
         If tk = tyI4 Then
@@ -40613,6 +41289,7 @@ Private Sub EmitForNextPeephole(ByVal varVbeOff As Long, ByRef nextInst As JITIR
                 EmitB1 &H5: EmitI32 cStep
             End If
             EmitJccFixup &H80, fkErrOverflow
+            If m_isX64 Then EmitB3 &H48, &H63, &HC0
         End If
         EmitStoreTosToVarOrBp varVbeOff, tk
         If tk = tyI4 Then
@@ -40621,7 +41298,7 @@ Private Sub EmitForNextPeephole(ByVal varVbeOff As Long, ByRef nextInst As JITIR
             EmitLoadBpToReg limitDisp, tk, 2, False
             EmitB2 &H39, &HD0
         End If
-        EmitJccIr IIf(cStep > 0, &H8E, &H8D), nextInst.arg2 ' jle (step>0) / jge (step<0)
+        EmitJccIr IIf(cStep >= 0, &H8E, &H8D), nextInst.arg2 ' jle (step>=0) / jge (step<0)
     Else
         Dim stepDisp As Long: stepDisp = ForStepDisp(limitDisp, tk)
         EmitLoadBpToReg stepDisp, tk, 1, False              ' ECX = step
@@ -40632,6 +41309,7 @@ Private Sub EmitForNextPeephole(ByVal varVbeOff As Long, ByRef nextInst As JITIR
         Else
             EmitB2 &H1, &HC8                                ' add eax, ecx
             EmitJccFixup &H80, fkErrOverflow
+            If m_isX64 Then EmitB3 &H48, &H63, &HC0
         End If
         EmitStoreTosToVarOrBp varVbeOff, tk
         EmitLoadBpToReg limitDisp, tk, 2, False             ' EDX = limit
@@ -40696,6 +41374,7 @@ Private Sub EmitForNextGeneral(ByRef nextInst As JITIRInst, ByVal isStep As Bool
                     EmitB3 &H83, &HC0, 1
                     EmitJccFixup &H80, fkErrOverflow
                     EmitB2 &H89, &H2
+                    If m_isX64 Then EmitB3 &H48, &H63, &HC0
                 End If
                 If pForNextIdx >= 0 Then EmitStoreReg0ToPromoted m_promLocals(pForNextIdx)
                 EmitLoadBpToReg limitDisp, tk, 1, False
@@ -40712,6 +41391,7 @@ Private Sub EmitForNextGeneral(ByRef nextInst As JITIRInst, ByVal isStep As Bool
                     EmitB2 &H1, &HC8
                     EmitJccFixup &H80, fkErrOverflow
                     EmitB2 &H89, &H2
+                    If m_isX64 Then EmitB3 &H48, &H63, &HC0
                 End If
                 If pForNextIdx >= 0 Then EmitStoreReg0ToPromoted m_promLocals(pForNextIdx)
                 EmitLoadBpToReg limitDisp, tk, 2, False
@@ -40753,8 +41433,9 @@ Private Sub EmitForNextGeneral(ByRef nextInst As JITIRInst, ByVal isStep As Bool
                 EmitB3 &HF2, &HF, &H10: EmitModRmBp 2, limitDisp
             End If
             If Not isStep Then
-                If tk = tyR4 Then EmitB3 &HF, &H2E, &HC2 Else EmitB4 &H66, &HF, &H2E, &HC2
-                EmitJccIr &H86, nextInst.arg2                   ' jbe
+                ' Swap to ucomisd/ss xmm2, xmm0 (limit >= i) + jae (CF=0): NaN sets CF=1 so NaN exits cleanly!
+                If tk = tyR4 Then EmitB3 &HF, &H2E, &HD0 Else EmitB4 &H66, &HF, &H2E, &HD0
+                EmitJccIr &H83, nextInst.arg2                   ' jae (limit >= i, non-NaN)
             Else
                 If tk = tyR4 Then
                     EmitB3 &HF, &H57, &HDB: EmitB3 &HF, &H2E, &HCB
@@ -40762,12 +41443,12 @@ Private Sub EmitForNextGeneral(ByRef nextInst As JITIRInst, ByVal isStep As Bool
                     EmitB4 &H66, &HF, &H57, &HDB: EmitB4 &H66, &HF, &H2E, &HCB
                 End If
                 Dim jbNegNF As Long: jbNegNF = EmitJcc32(&H82)
-                If tk = tyR4 Then EmitB3 &HF, &H2E, &HC2 Else EmitB4 &H66, &HF, &H2E, &HC2
-                EmitJccIr &H86, nextInst.arg2                   ' jbe
+                If tk = tyR4 Then EmitB3 &HF, &H2E, &HD0 Else EmitB4 &H66, &HF, &H2E, &HD0
+                EmitJccIr &H83, nextInst.arg2                   ' jae (limit >= i, non-NaN)
                 Dim jmpDnNF As Long: jmpDnNF = EmitJmp32()
                 PatchRel32 jbNegNF
                 If tk = tyR4 Then EmitB3 &HF, &H2E, &HC2 Else EmitB4 &H66, &HF, &H2E, &HC2
-                EmitJccIr &H83, nextInst.arg2                   ' jae
+                EmitJccIr &H83, nextInst.arg2                   ' jae (i >= limit, non-NaN)
                 PatchRel32 jmpDnNF
             End If
         Case tyCy, tyI8
@@ -41066,7 +41747,9 @@ Private Sub PrescanBceSafeArrays(ByRef m As JITMethodIR)
         Select Case m.insts(i).op
             Case irBranch, irBranchF, irBranchT, irForInit, irForStepInit, irNext, irNextStep, _
                  irReDim1D, irReDimND, irReDimObj, irReDimUdtPod, irReDimUdtManaged, irReDimVar, _
-                 irEraseArr, irVCallMe, irVCallObj, irVCallHresult, _
+                 irEraseArr, irAssignTypedSA, irAssignUdtArr, irCopySafeArray, irVarToByteArr, irStrToByteArr, _
+                 irStVarCopy, irStVarMove, irStRfVarCopy, irStRfVarMove, irStRfVarObj, irVarSet, irFreeVar, _
+                 irVCallMe, irVCallObj, irVCallHresult, _
                  irCallFriendRtmi, irCallBasProc, irCallDeclare, irLateCall
                 Exit For
             Case irStVal
@@ -42287,22 +42970,29 @@ Private Sub EmitLoadRfBasePtr(ByVal regIdx As Long, ByVal vbeFrameOff As Long)
 End Sub
 
 Private Sub EmitModRmRegDisp(ByVal regIdx As Long, ByVal baseReg As Long, ByVal disp As Long)
-    If (m_pos + 5) > m_bufCap Then EnsureCap 5
-    Dim rBits As Long: rBits = ((regIdx And 7) * 8) Or (baseReg And 7)
-    If disp = 0 Then
+    If (m_pos + 6) > m_bufCap Then EnsureCap 6
+    Dim rm As Long: rm = baseReg And 7
+    Dim rBits As Long: rBits = ((regIdx And 7) * 8) Or rm
+    Dim needSib As Boolean: needSib = (rm = 4)
+    If disp = 0 And rm <> 5 Then
         m_buf(m_pos) = rBits
         m_pos = m_pos + 1
+        If needSib Then m_buf(m_pos) = &H24: m_pos = m_pos + 1
     ElseIf disp >= -128 And disp <= 127 Then
         m_buf(m_pos) = &H40 Or rBits
-        m_buf(m_pos + 1) = disp And &HFF&
-        m_pos = m_pos + 2
+        m_pos = m_pos + 1
+        If needSib Then m_buf(m_pos) = &H24: m_pos = m_pos + 1
+        m_buf(m_pos) = disp And &HFF&
+        m_pos = m_pos + 1
     Else
         m_buf(m_pos) = &H80 Or rBits
-        m_buf(m_pos + 1) = disp And &HFF&
-        m_buf(m_pos + 2) = (disp And &HFF00&) \ &H100&
-        m_buf(m_pos + 3) = (disp And &HFF0000) \ &H10000
-        m_buf(m_pos + 4) = ((disp And &H7F000000) \ &H1000000) Or ((disp < 0) And &H80&)
-        m_pos = m_pos + 5
+        m_pos = m_pos + 1
+        If needSib Then m_buf(m_pos) = &H24: m_pos = m_pos + 1
+        m_buf(m_pos) = disp And &HFF&
+        m_buf(m_pos + 1) = (disp And &HFF00&) \ &H100&
+        m_buf(m_pos + 2) = (disp And &HFF0000) \ &H10000
+        m_buf(m_pos + 3) = ((disp And &H7F000000) \ &H1000000) Or ((disp < 0) And &H80&)
+        m_pos = m_pos + 4
     End If
 End Sub
 
@@ -42340,20 +43030,21 @@ Private Function MaxOutgoingCallSlots(ByRef m As JITMethodIR) As Long
                  irAssignTypedSA, irFreeSA, irArrStVarIdx, irStObjCopy, irStObjMove, irStRfObjCopy, _
                  irStRfObjMove, irMemStObj, irFreeObj, irObjIs, irBoxObj, irUnboxObj, irUnboxObjQi, irForEachNext, irPushLateArg, _
                  irChrByteBstr, irIIfVar, irCDecVar, irUnboxOwnedBstr, irNewObj, irAutoNewObj, irQiObj, _
-                 irRtcErrObj, irRichErrRaise, irLdFixedStr, irByteSubstr, irInStrB, irLikeBstr, irLikeVar, _
-                 irErrNumber, irErrClear, irErrRaise, irOnError, irResume, _
+                 irRtcErrObj, irRichErrRaise, irLdFixedStr, irByteSubstr, irInStrB, irLikeBstr, irLikeVar
+                s = 6
+            Case irErrNumber, irErrClear, irErrRaise, irOnError, irResume, _
                  irTypeOf, irDebugAssert, irLdHostGlobal, irRecAssign, irRecAnsiConv, irFileOpen, irFileClose, _
                  irLineInputStr, irFileSeek, irFileName, irFilePutGet, irFileLock, irSaveLastDllErr, irLenVar, _
                  irStTmpObj, irReDimObj, irMidStmtVar, irReDimUdtPod, irBoxSafeArray, irReDimVar, irStRfVarObj, irArrSt1DVarObj, irEndStmt, _
                  irVarSet, irStrToByteArr, irVarToByteArr, irEraseUdtArr, irAssignUdtArr, irVarInStr, irVarStrComp, _
-                 irFormatVar, irCVErrVar
+                 irFormatVar, irCVErrVar, irInStr, irInStrRev, irReplaceBstr
                 s = 6
             Case irForInit, irForStepInit, irNext, irNextStep
                 If m.insts(i).dataType = tyVariant Then s = 6
             Case irStStrCopy, irStStrMove, irStRfStrCopy, irStRfStrMove, irStTmpBstr, irFreeStr, _
                  irConcatBstr, irStrComp, irLeftBstr, irRightBstr, irMidBstr, irChrWBstr, _
-                 irSpaceBstr, irTrimBstr, irCaseBstr, irMathCrt1, irEraseArr, irReDim1D, irInStr, _
-                 irPow, irInStrRev, irReplaceBstr, irStrReverse, irReDimND, irRfStStrCopy, irRfStStrMove, _
+                 irSpaceBstr, irTrimBstr, irCaseBstr, irMathCrt1, irEraseArr, irReDim1D, _
+                 irPow, irStrReverse, irReDimND, irRfStStrCopy, irRfStStrMove, _
                  irDerefRfVar, irBoxVar, irStVarMove, irStVarCopy, irStRfVarMove, irStRfVarCopy, _
                  irFreeVar, irMemStVarMove, irMemStVarCopy, _
                  irCopyByValVar, irCopySafeArray
@@ -42582,10 +43273,15 @@ Private Function EmitCallBasProc(ByRef inst As JITIRInst) As Boolean
 
     If m_isX64 Then
         Dim k As Long, slot As Long
+        Dim basRetSlotDisp As Long: basRetSlotDisp = IIf(inst.dataType = tyVoid Or inst.dataType = tyVariant, m_varScratchDisp, m_scratchDisp2)
         If True Then       ' also for a call without a result: the callee can be a function whose result is ignored (Fix 25)
-            EmitB2 &H48, &HC7: EmitModRmBp 0, m_scratchDisp2: EmitI32 0 ' zero 8-byte out slot
+            EmitB2 &H48, &HC7: EmitModRmBp 0, basRetSlotDisp: EmitI32 0
+            If basRetSlotDisp = m_varScratchDisp Then
+                EmitB2 &H48, &HC7: EmitModRmBp 0, basRetSlotDisp + 8: EmitI32 0
+                EmitB2 &H48, &HC7: EmitModRmBp 0, basRetSlotDisp + 16: EmitI32 0
+            End If
             If nArgs >= 4 Then
-                EmitB2 &H48, &H8D: EmitModRmBp 0, m_scratchDisp2        ' lea rax, [rbp + scratch2]
+                EmitB2 &H48, &H8D: EmitModRmBp 0, basRetSlotDisp        ' lea rax, [rbp + basRetSlotDisp]
                 EmitB4 &H48, &H89, &H84, &H24: EmitI32 (nArgs * 8)      ' mov [rsp + nArgs*8], rax
             End If
         End If
@@ -42602,10 +43298,10 @@ Private Function EmitCallBasProc(ByRef inst As JITIRInst) As Boolean
         Next k
         If nArgs <= 3 Then
             Select Case nArgs
-                Case 0: EmitB2 &H48, &H8D: EmitModRmBp 1, m_scratchDisp2 ' lea rcx, [rbp + scratch2]
-                Case 1: EmitB2 &H48, &H8D: EmitModRmBp 2, m_scratchDisp2 ' lea rdx, [rbp + scratch2]
-                Case 2: EmitB2 &H4C, &H8D: EmitModRmBp 0, m_scratchDisp2 ' lea r8,  [rbp + scratch2]
-                Case 3: EmitB2 &H4C, &H8D: EmitModRmBp 1, m_scratchDisp2 ' lea r9,  [rbp + scratch2]
+                Case 0: EmitB2 &H48, &H8D: EmitModRmBp 1, basRetSlotDisp ' lea rcx, [rbp + basRetSlotDisp]
+                Case 1: EmitB2 &H48, &H8D: EmitModRmBp 2, basRetSlotDisp ' lea rdx, [rbp + basRetSlotDisp]
+                Case 2: EmitB2 &H4C, &H8D: EmitModRmBp 0, basRetSlotDisp ' lea r8,  [rbp + basRetSlotDisp]
+                Case 3: EmitB2 &H4C, &H8D: EmitModRmBp 1, basRetSlotDisp ' lea r9,  [rbp + basRetSlotDisp]
             End Select
         End If
         If inst.srcType = tyI2 Then
@@ -42618,6 +43314,9 @@ Private Function EmitCallBasProc(ByRef inst As JITIRInst) As Boolean
             If inst.targetAddr = 0 Then Exit Function
             EmitB2 &H48, &HB8: EmitPtr64 inst.targetAddr
             EmitB2 &HFF, &HD0
+        End If
+        If basRetSlotDisp = m_varScratchDisp And inst.dataType = tyVoid Then
+            EmitB2 &H66, &HC7: EmitModRmBp 0, m_varScratchDisp: EmitI16 0
         End If
     Else
         If inst.dataType <> tyVoid Then
@@ -43267,11 +43966,25 @@ Private Function EmitCopySafeArrayOp(Optional ByVal ownedTmpOff As Long = 0) As 
     EmitPtrMovToBp 0, m_scratchDisp2
 
     PopTosIntoReg                                               ' RAX/EAX = ppSrcSA
-    EmitPtrOp2 &H8B, &H0
+    EmitPtrOp2 &H8B, &H0                                        ' RAX/EAX = pSrcSA
     EmitPtrMovToBp 0, m_scratchDisp1
-    EmitPtrMovFromBp 1, m_scratchDisp2
-    EmitPtrOp2 &H8B, &H9: EmitPtrOp2 &H85, &HC9
+    EmitPtrMovFromBp 1, m_scratchDisp2                          ' RCX/ECX = ppDstSA
+    EmitPtrOp2 &H8B, &H9                                        ' RCX/ECX = pDstSA
+    ' Self-assignment guard (pSrcSA == pDstSA): no-op (prevents Use-After-Free!)
+    EmitPtrOp2 &H39, &HC8                                       ' cmp rax, rcx
+    Dim pJeSelfCsa As Long: pJeSelfCsa = EmitJcc32(&H84)
+    EmitPtrOp2 &H85, &HC9
     Dim pJzDstEmpty As Long: pJzDstEmpty = EmitJcc32(&H84)
+    EmitB4 &H83, &H79, 8, 0                                     ' cmp dword [rcx + 8], 0 (cLocks == 0?)
+    Dim pJeUnlCsa As Long: pJeUnlCsa = EmitJcc32(&H84)
+    EmitB1 &HB8: EmitI32 HR_ERR_ARRAY_LOCKED
+    EmitJmpFixup fkLeaveRetWithHr
+    PatchRel32 pJeUnlCsa
+    EmitB4 &H66, &HF7, &H41, 2: EmitI16 &H10&                   ' test word [rcx + 2], FADF_FIXEDSIZE
+    Dim pJzNotFixCsa As Long: pJzNotFixCsa = EmitJcc32(&H84)
+    EmitB1 &HB8: EmitI32 HR_ERR_ARRAY_LOCKED
+    EmitJmpFixup fkLeaveRetWithHr
+    PatchRel32 pJzNotFixCsa
     EmitPtrMovFromBp 0, m_scratchDisp2
     EmitZeroPtrIndirect 0                                       ' *ppDstSA = 0
     EmitCallNative1Rcx pSaFree
@@ -43281,6 +43994,7 @@ Private Function EmitCopySafeArrayOp(Optional ByVal ownedTmpOff As Long = 0) As 
         EmitPtrMovFromBp 1, m_scratchDisp2                      ' rcx = ppDstSA
         EmitPtrOp2 &H89, &H1                                    ' *ppDstSA = pSrcSA
         EmitPtrZeroBp BpDisp(ownedTmpOff)
+        PatchRel32 pJeSelfCsa
         EmitInvalidateAliasedSACaches
         EmitCopySafeArrayOp = True
         Exit Function
@@ -43293,6 +44007,8 @@ Private Function EmitCopySafeArrayOp(Optional ByVal ownedTmpOff As Long = 0) As 
     EmitB2 &H85, &HC0
     EmitJccFixup &H88, fkLeaveRetWithHr
     PatchRel32 pJzSrcNull
+    PatchRel32 pJeSelfCsa
+    EmitInvalidateAliasedSACaches
     EmitCopySafeArrayOp = True
 End Function
 
@@ -43548,13 +44264,57 @@ Private Function EmitStrCompOp() As Boolean
     EmitStrCompOp = True
 End Function
 
-' Helper for EmitInStrOp: compares haystack slice at curPos0 against needle via VarBstrCmp(NORM_IGNORECASE)
+' Helper for EmitInStrOp: compares haystack slice at curPos0 against needle via zero-alloc CompareStringW(NORM_IGNORECASE)
 Private Function EmitInStrTextSliceCmp(ByVal hayDisp As Long, ByVal ndlDisp As Long, _
                                        ByVal startDisp As Long, ByVal cmpDisp As Long) As Long
+    Dim pCmpW As LongPtr: pCmpW = GetK32CompareStringW(m_isX64)
     EmitB1 &H8B: EmitModRmBp 0, startDisp
+    If pCmpW <> 0 Then
+        ' Always pass non-null L"" sentinel if either BSTR is NULL, and flags 0x30001 (VarBstrCmp parity!)
+        EmitB2 &H66, &HC7: EmitModRmBp 0, cmpDisp: EmitI16 0
+        If m_isX64 Then
+            EmitB2 &H4C, &H8B: EmitModRmBp 0, hayDisp                   ' mov r8, [rbp + hayDisp]
+            EmitB3 &H4D, &H85, &HC0                                     ' test r8, r8
+            Dim jIsHNonNull64 As Long: jIsHNonNull64 = EmitJcc8(&H75)
+            EmitB2 &H4C, &H8D: EmitModRmBp 0, cmpDisp                   ' lea r8, [rbp + cmpDisp] (L"")
+            Dim jIsHDone64 As Long: jIsHDone64 = EmitJcc8(&HEB)
+            PatchRel8 jIsHNonNull64
+            EmitB4 &H4D, &H8D, &H4, &H40                                ' lea r8, [r8 + rax*2]
+            PatchRel8 jIsHDone64
+            EmitB2 &H44, &H8B: EmitModRmBp 1, m_scratchDisp2            ' mov r9d, [rbp + m_scratchDisp2]
+            EmitB2 &H48, &H8B: EmitModRmBp 0, ndlDisp                   ' mov rax, [rbp + ndlDisp]
+            EmitB3 &H48, &H85, &HC0                                     ' test rax, rax
+            Dim jIsNNonNull64 As Long: jIsNNonNull64 = EmitJcc8(&H75)
+            EmitB2 &H48, &H8D: EmitModRmBp 0, cmpDisp                   ' lea rax, [rbp + cmpDisp] (L"")
+            PatchRel8 jIsNNonNull64
+            EmitHex "48 89 44 24 20 44 89 4C 24 28 B9 00 04 00 00 BA 01 00 03 00"
+        Else
+            EmitB1 &H8B: EmitModRmBp 1, hayDisp                         ' mov ecx, [ebp + hayDisp]
+            EmitB2 &H85, &HC9
+            Dim jIsHNonNull32 As Long: jIsHNonNull32 = EmitJcc8(&H75)
+            EmitB1 &H8D: EmitModRmBp 1, cmpDisp                         ' lea ecx, [ebp + cmpDisp]
+            Dim jIsHDone32 As Long: jIsHDone32 = EmitJcc8(&HEB)
+            PatchRel8 jIsHNonNull32
+            EmitB3 &H8D, &HC, &H41                                      ' lea ecx, [ecx + eax*2]
+            PatchRel8 jIsHDone32
+            EmitB1 &H8B: EmitModRmBp 2, ndlDisp                         ' mov edx, [ebp + ndlDisp]
+            EmitB2 &H85, &HD2
+            Dim jIsNNonNull32 As Long: jIsNNonNull32 = EmitJcc8(&H75)
+            EmitB1 &H8D: EmitModRmBp 2, cmpDisp                         ' lea edx, [ebp + cmpDisp]
+            PatchRel8 jIsNNonNull32
+            EmitB1 &HFF: EmitModRmBp 6, m_scratchDisp2                  ' push cchNdl
+            EmitB1 &H52                                                 ' push pNdl (non-null)
+            EmitB1 &HFF: EmitModRmBp 6, m_scratchDisp2                  ' push cchNdl
+            EmitHex "51 68 01 00 03 00 68 00 04 00 00"                  ' push pCand; push 0x30001; push 0x400
+        End If
+        EmitCallNativePtr pCmpW
+        EmitB3 &H83, &HF8, 2                                            ' CSTR_EQUAL == 2?
+        EmitInStrTextSliceCmp = EmitJcc32(&H84)
+        Exit Function
+    End If
     If m_isX64 Then
         EmitB2 &H48, &H8B: EmitModRmBp 1, hayDisp
-        EmitB4 &H48, &H8D, &HC, &H41                            ' lea rcx, [rcx + rax*2]
+        EmitB4 &H48, &H8D, &HC, &H41                                    ' lea rcx, [rcx + rax*2]
         EmitB1 &H8B: EmitModRmBp 2, m_scratchDisp2
         EmitCallNativePtr GetOleSysAllocStringLen(True)
         EmitB2 &H48, &H89: EmitModRmBp 0, cmpDisp
@@ -43581,7 +44341,7 @@ Private Function EmitInStrTextSliceCmp(ByVal hayDisp As Long, ByVal ndlDisp As L
         EmitCallNativePtr GetOleSysFreeString(False)
     End If
     EmitB1 &H8B: EmitModRmBp 0, cmpDisp
-    EmitB3 &H83, &HF8, 1                                        ' VARCMP_EQ == 1?
+    EmitB3 &H83, &HF8, 1                                                ' VARCMP_EQ == 1?
     EmitInStrTextSliceCmp = EmitJcc32(&H84)
 End Function
 
@@ -44380,16 +45140,26 @@ Private Function EmitCStrI4ToShortBstr(ByVal tmpOff As Long) As Boolean
     EmitB2 &HF7, &HD8                                           ' neg eax
     PatchRel8 jNonNeg
 
+    ' Store reversed ASCII digits in m_shortBstrDisp + 48 (bytes 48..63 of 64B buffer; keeps m_varScratchDisp clean!)
+    Dim digBufDisp As Long: digBufDisp = m_shortBstrDisp + 48
     EmitB1 &HC7: EmitModRmBp 0, m_scratchDisp2: EmitI32 0
     Dim posDivLp As Long: posDivLp = m_pos
-    EmitHex "31 D2 B9 0A 00 00 00 F7 F1 83 C2 30"
+    If m_isX64 Then
+        ' Magic unsigned / 10 (m = 0xCCCCCCCD, shift 3): 4 cycles vs 26-cycle div!
+        EmitHex "41 89 C1 B9 CD CC CC CC F7 E1 C1 EA 03 8D 0C 92 01 C9 89 D0 44 89 CA 29 CA 83 C2 30"
+    Else
+        EmitB1 &H89: EmitModRmBp 0, m_scratchDisp3
+        EmitHex "B9 CD CC CC CC F7 E1 C1 EA 03 8D 0C 92 01 C9 89 D0"
+        EmitB1 &H8B: EmitModRmBp 2, m_scratchDisp3
+        EmitHex "29 CA 83 C2 30"
+    End If
     EmitB1 &H8B: EmitModRmBp 1, m_scratchDisp2
     If m_isX64 Then
-        EmitB2 &H4C, &H8D: EmitModRmBp 0, m_varScratchDisp
+        EmitB2 &H4C, &H8D: EmitModRmBp 0, digBufDisp
         EmitB4 &H41, &H88, &H14, &H8                            ' mov byte [r8 + rcx], dl (SIB: scale=0, idx=rcx(1), base=r8(0+REX.B))
     Else
         EmitB1 &H89: EmitModRmBp 0, m_scratchDisp3
-        EmitB1 &H8D: EmitModRmBp 0, m_varScratchDisp
+        EmitB1 &H8D: EmitModRmBp 0, digBufDisp
         EmitHex "01 C8 88 10"
         EmitB1 &H8B: EmitModRmBp 0, m_scratchDisp3
     End If
@@ -44408,7 +45178,7 @@ Private Function EmitCStrI4ToShortBstr(ByVal tmpOff As Long) As Boolean
         Dim jNoSign64 As Long: jNoSign64 = EmitJcc8(&H74)
         EmitHex "66 C7 00 2D 00 48 83 C0 02"
         PatchRel8 jNoSign64
-        EmitB2 &H4C, &H8D: EmitModRmBp 0, m_varScratchDisp
+        EmitB2 &H4C, &H8D: EmitModRmBp 0, digBufDisp
         Dim posRev64 As Long: posRev64 = m_pos
         EmitHex "83 E9 01 41 0F B6 14 08 66 89 10 48 83 C0 02 85 C9"
         EmitB2 &H75, CByte((posRev64 - (m_pos + 2)) And &HFF)
@@ -44419,7 +45189,7 @@ Private Function EmitCStrI4ToShortBstr(ByVal tmpOff As Long) As Boolean
         EmitB1 &H89: EmitModRmBp 0, m_scratchDisp3
         Dim posRev32 As Long: posRev32 = m_pos
         EmitB3 &H83, &HE9, 1
-        EmitB1 &H8D: EmitModRmBp 2, m_varScratchDisp
+        EmitB1 &H8D: EmitModRmBp 2, digBufDisp
         EmitHex "01 CA 0F B6 12"
         EmitB1 &H8B: EmitModRmBp 0, m_scratchDisp3
         EmitHex "66 89 10 83 C0 02"
@@ -44696,6 +45466,31 @@ Private Function EmitCaseBstrOp(ByVal mode As Long, Optional ByVal tmpOff As Lon
     EmitB2 &H85, &HD2
     Dim pJzEmpty As Long: pJzEmpty = EmitJcc32(&H84)
     EmitPtrOp2 &H89, &HC1                                       ' rcx/ecx = curPtr
+    If m_isX64 Or HostSupportsSse2() Then
+        ' SSE2 8-wide branchless ASCII UTF-16 case-fold (xmm0..xmm5 only; bails to scalar/Unicode on any char >= 128!)
+        EmitB3 &H83, &HFA, 8                                    ' cmp edx, 8
+        Dim pJbSseSkip As Long: pJbSseSkip = EmitJcc32(&H82)    ' jb .scalar
+        EmitB1 &HB8: EmitI32 IIf(mode = 0, &H7F9F7F9F, &H7FBF7FBF) ' eax = c1 | (c1 << 16)
+        EmitHex "66 0F 6E C8 66 0F 70 C9 00"                    ' movd xmm1, eax; pshufd xmm1, xmm1, 0
+        EmitB1 &HB8: EmitI32 &H801A801A                         ' eax = 0x801A801A (-32742)
+        EmitHex "66 0F 6E D0 66 0F 70 D2 00"                    ' movd xmm2, eax; pshufd xmm2, xmm2, 0
+        EmitB1 &HB8: EmitI32 &H200020                           ' eax = 0x00200020 (32)
+        EmitHex "66 0F 6E D8 66 0F 70 DB 00 66 0F EF E4"        ' movd xmm3, eax; pshufd xmm3, xmm3, 0; pxor xmm4, xmm4
+        Dim posCaseSse As Long: posCaseSse = m_pos
+        EmitB3 &H83, &HFA, 8
+        Dim jCaseSseDone As Long: jCaseSseDone = EmitJcc8(&H72) ' jb .scalar
+        EmitHex "F3 0F 6F 01 66 0F 6F E8 66 0F 71 D5 07 66 0F 75 EC 66 0F D7 C5 3D FF FF 00 00"
+        Dim jCaseSseNonAsc As Long: jCaseSseNonAsc = EmitJcc8(&H75) ' jne .scalar (handles Unicode cleanly)
+        EmitHex "66 0F FD C1 66 0F 6F EA 66 0F 65 E8 66 0F F9 C1 66 0F DB EB 66 0F EF C5 F3 0F 7F 01"
+        EmitPtrOp3 &H83, &HC1, 16                               ' curPtr += 16 bytes (8 UTF-16 chars)
+        EmitB3 &H83, &HEA, 8                                    ' remCch -= 8
+        EmitJmpKnown posCaseSse
+        PatchRel8 jCaseSseDone
+        PatchRel8 jCaseSseNonAsc
+        PatchRel32 pJbSseSkip
+        EmitB2 &H85, &HD2                                       ' test edx, edx
+        Dim pJzCaseSseEnd As Long: pJzCaseSseEnd = EmitJcc32(&H84)
+    End If
     Dim posAsc As Long: posAsc = m_pos
     EmitHex "0F B7 01 A9 80 FF 00 00"
     Dim pJnzUni As Long: pJnzUni = EmitJcc32(&H85)
@@ -44711,6 +45506,7 @@ Private Function EmitCaseBstrOp(ByVal mode As Long, Optional ByVal tmpOff As Lon
     PatchRel32 pJnzUni
     EmitCallNative2RcxRdx pCaseFn                               ' CharUpperBuffW/Lower(curPtr, remCch)
     PatchRel32 pJmpAscDone
+    If m_isX64 Or HostSupportsSse2() Then PatchRel32 pJzCaseSseEnd
     PatchRel32 pJzEmpty
     EmitPtrMovFromBp 0, m_scratchDisp2
 
@@ -44732,12 +45528,9 @@ Private Sub EmitAbsOp(ByVal tk As JITTypeKind)
             SignExtendAxToReg0
             PatchRel8 jgePatch
         Case tyI4
-            EmitB2 &H85, &HC0                                   ' test eax, eax
-            EmitB1 &H7D: jgePatch = m_pos: EmitB1 0
-            EmitB2 &HF7, &HD8                                   ' neg eax
+            EmitHex "99 31 D0 29 D0"                            ' branchless cdq; xor eax, edx; sub eax, edx
             If Not m_unchecked Then EmitJccFixup &H80, fkErrOverflow
             If m_isX64 Then EmitB3 &H48, &H63, &HC0
-            PatchRel8 jgePatch
         Case tyI8, tyCy
             If m_isX64 Then
                 EmitB3 &H48, &H85, &HC0                         ' test rax, rax
@@ -44758,15 +45551,9 @@ Private Sub EmitAbsOp(ByVal tk As JITTypeKind)
             End If
             PatchRel8 jgePatch
         Case tyR4
-            EmitHex "66 0F 7E C0 25 FF FF FF 7F 66 0F 6E C0"
+            EmitHex "66 0F 76 C9 66 0F 72 D1 01 0F 54 C1"       ' pure-XMM mask 0x7FFFFFFF (0 GPR<->XMM crossing!)
         Case tyR8
-            If m_isX64 Then
-                EmitHex "66 48 0F 7E C0 48 B9 FF FF FF FF FF FF FF 7F 48 21 C8 66 48 0F 6E C0"
-            Else
-                EmitB3 &HF2, &HF, &H11: EmitModRmBp 0, m_scratchDisp1
-                EmitB1 &H81: EmitModRmBp 4, m_scratchDisp1 + 4: EmitI32 &H7FFFFFFF
-                EmitB3 &HF2, &HF, &H10: EmitModRmBp 0, m_scratchDisp1
-            End If
+            EmitHex "66 0F 76 C9 66 0F 73 D1 01 66 0F 54 C1"    ' pure-XMM mask 0x7FFFFFFFFFFFFFFF (x64 & x86!)
     End Select
 End Sub
 
@@ -44783,7 +45570,13 @@ End Sub
 
 ' Fix(x) (isFloor=False -> trunc toward 0) & Int(x) (isFloor=True -> floor toward -Inf)
 Private Sub EmitFixOrIntOp(ByVal tk As JITTypeKind, ByVal isFloor As Boolean)
+    Dim useSse41Rnd As Boolean: useSse41Rnd = HostSupportsSse41() And (m_isX64 Or (isFloor And PTR_SIZE = 4))
     If tk = tyR8 Then
+        If useSse41Rnd Then
+            EmitHex "66 0F 3A 0B C0"                            ' roundsd xmm0, xmm0, imm8
+            EmitB1 CByte(IIf(isFloor, &H9, &HB))
+            Exit Sub
+        End If
         If m_isX64 Then
             EmitHex "F2 0F 10 C8 66 48 0F 7E C0 48 B9 FF FF FF FF FF FF FF 7F 48 21 C8 48 B9 00 00 00 00 00 00 30 43 48 39 C8"
             Dim pJaeBig64 As Long: pJaeBig64 = EmitJcc32(&H83)
@@ -44836,6 +45629,11 @@ Private Sub EmitFixOrIntOp(ByVal tk As JITTypeKind, ByVal isFloor As Boolean)
             PatchRel32 pJaeBig32
         End If
     ElseIf tk = tyR4 Then
+        If useSse41Rnd Then
+            EmitHex "66 0F 3A 0A C0"                            ' roundss xmm0, xmm0, imm8
+            EmitB1 CByte(IIf(isFloor, &H9, &HB))
+            Exit Sub
+        End If
         If isFloor Or m_isX64 Then EmitB4 &HF3, &HF, &H10, &HC8 ' movss xmm1, xmm0
         EmitHex "66 0F 7E C0 25 FF FF FF 7F 3D 00 00 00 4B"
         Dim pJaeBigR4 As Long: pJaeBigR4 = EmitJcc32(&H83)
@@ -44852,12 +45650,15 @@ Private Sub EmitFixOrIntOp(ByVal tk As JITTypeKind, ByVal isFloor As Boolean)
         PatchRel32 pJaeBigR4
     ElseIf tk = tyCy Then
         If m_isX64 Then
-            EmitHex "48 C7 C1 10 27 00 00 48 99 48 F7 F9"
+            ' 128-bit signed magic / 10000 (m=0x346DC5D63886594B, s=11): ~5 cycles vs 40-cycle idiv!
+            EmitHex "48 89 C1 48 BA 4B 59 86 38 D6 C5 6D 34 48 F7 EA 48 C1 FA 0B 48 89 C8 48 C1 F8 3F 48 29 C2 48 69 C2 10 27 00 00"
             If isFloor Then
-                EmitHex "48 85 D2 79 04 48 83 E8 01"
+                EmitB3 &H48, &H39, &HC1                         ' cmp rcx, rax (orig x vs q*10000)
+                Dim jgeCyInt As Long: jgeCyInt = EmitJcc8(&H7D) ' jge .done (x >= q*10000 => rem >= 0)
+                EmitB2 &H48, &H2D: EmitI32 10000                ' sub rax, 10000
+                If Not m_unchecked Then EmitJccFixup &H80, fkErrOverflow ' Int(-922337203685477.5808) -> Err 6 (Fix 20)
+                PatchRel8 jgeCyInt
             End If
-            EmitB4 &H48, &HF, &HAF, &HC1                        ' imul rax, rcx
-            If Not m_unchecked Then EmitJccFixup &H80, fkErrOverflow ' Int(-922337203685477.5808) is Error 6 (Fix 20)
         Else
             ' Win32: oleaut32!VarCyFix / VarCyInt(cyIn, &cyOut)
             Dim pCyFn As LongPtr
@@ -45332,27 +46133,70 @@ Private Sub EmitCheckSubstrMatch(ByVal pBaseDisp As Long, _
     EmitB2 &H31, &HC0
     Dim pJmpEndNo As Long: pJmpEndNo = EmitJmp32()
     PatchRel32 pJnzTxt
-    EmitPtrMovFromBp 1, pBaseDisp
-    EmitB1 &H8B: EmitModRmBp 0, curIdxDisp
-    Call EmitRexW: EmitB3 &H8D, &HC, &H41                       ' lea rcx/ecx, [rcx/ecx + rax/eax*2]
-    EmitB1 &H8B: EmitModRmBp 2, cchNdlDisp                      ' edx = cchNeedle
-    EmitCallNative2RcxRdx pAlloc
-    EmitPtrMovToBp 0, m_scratchDisp1                            ' [scratch1] = sliceBstr
-    If m_isX64 Then
-        EmitB3 &H48, &H89, &HC1                                 ' rcx = sliceBstr
-        EmitB2 &H48, &H8B: EmitModRmBp 2, ndlDisp               ' rdx = pNeedle
-        EmitHex "41 B8 00 04 00 00 41 B9 01 00 00 00"
+    Dim pCmpWSub As LongPtr: pCmpWSub = GetK32CompareStringW(m_isX64)
+    If pCmpWSub <> 0 Then
+        EmitB2 &H66, &HC7: EmitModRmBp 0, m_scratchDisp1: EmitI16 0     ' non-null L"" sentinel
+        EmitB1 &H8B: EmitModRmBp 0, curIdxDisp
+        If m_isX64 Then
+            EmitB2 &H4C, &H8B: EmitModRmBp 0, pBaseDisp                 ' mov r8, [rbp + pBaseDisp]
+            EmitB3 &H4D, &H85, &HC0
+            Dim jSubHNonNull64 As Long: jSubHNonNull64 = EmitJcc8(&H75)
+            EmitB2 &H4C, &H8D: EmitModRmBp 0, m_scratchDisp1
+            Dim jSubHDone64 As Long: jSubHDone64 = EmitJcc8(&HEB)
+            PatchRel8 jSubHNonNull64
+            EmitB4 &H4D, &H8D, &H4, &H40                                ' lea r8, [r8 + rax*2]
+            PatchRel8 jSubHDone64
+            EmitB2 &H44, &H8B: EmitModRmBp 1, cchNdlDisp                ' mov r9d, [rbp + cchNdlDisp]
+            EmitB2 &H48, &H8B: EmitModRmBp 0, ndlDisp                   ' mov rax, [rbp + ndlDisp]
+            EmitB3 &H48, &H85, &HC0
+            Dim jSubNNonNull64 As Long: jSubNNonNull64 = EmitJcc8(&H75)
+            EmitB2 &H48, &H8D: EmitModRmBp 0, m_scratchDisp1
+            PatchRel8 jSubNNonNull64
+            EmitHex "48 89 44 24 20 44 89 4C 24 28 B9 00 04 00 00 BA 01 00 03 00"
+        Else
+            EmitB1 &H8B: EmitModRmBp 1, pBaseDisp                       ' mov ecx, [ebp + pBaseDisp]
+            EmitB2 &H85, &HC9
+            Dim jSubHNonNull32 As Long: jSubHNonNull32 = EmitJcc8(&H75)
+            EmitB1 &H8D: EmitModRmBp 1, m_scratchDisp1
+            Dim jSubHDone32 As Long: jSubHDone32 = EmitJcc8(&HEB)
+            PatchRel8 jSubHNonNull32
+            EmitB3 &H8D, &HC, &H41                                      ' lea ecx, [ecx + eax*2]
+            PatchRel8 jSubHDone32
+            EmitB1 &H8B: EmitModRmBp 2, ndlDisp                         ' mov edx, [ebp + ndlDisp]
+            EmitB2 &H85, &HD2
+            Dim jSubNNonNull32 As Long: jSubNNonNull32 = EmitJcc8(&H75)
+            EmitB1 &H8D: EmitModRmBp 2, m_scratchDisp1
+            PatchRel8 jSubNNonNull32
+            EmitB1 &HFF: EmitModRmBp 6, cchNdlDisp                      ' push cchNdl
+            EmitB1 &H52                                                 ' push pNdl (non-null)
+            EmitB1 &HFF: EmitModRmBp 6, cchNdlDisp                      ' push cchNdl
+            EmitHex "51 68 01 00 03 00 68 00 04 00 00"                  ' push pCand; push 0x30001; push 0x400
+        End If
+        EmitCallNativePtr pCmpWSub
+        EmitHex "83 F8 02 0F 94 C0 0F B6 C0"                            ' cmp eax, 2 (CSTR_EQUAL); sete al; movzx eax, al
     Else
-        EmitHex "6A 01 68 00 04 00 00"
-        EmitB1 &HFF: EmitModRmBp 6, ndlDisp                     ' push pNeedle
-        EmitB1 &H50                                             ' push sliceBstr
+        EmitPtrMovFromBp 1, pBaseDisp
+        EmitB1 &H8B: EmitModRmBp 0, curIdxDisp
+        Call EmitRexW: EmitB3 &H8D, &HC, &H41                           ' lea rcx/ecx, [rcx/ecx + rax/eax*2]
+        EmitB1 &H8B: EmitModRmBp 2, cchNdlDisp                          ' edx = cchNeedle
+        EmitCallNative2RcxRdx pAlloc
+        EmitPtrMovToBp 0, m_scratchDisp1                                ' [scratch1] = sliceBstr
+        If m_isX64 Then
+            EmitB3 &H48, &H89, &HC1                                     ' rcx = sliceBstr
+            EmitB2 &H48, &H8B: EmitModRmBp 2, ndlDisp                   ' rdx = pNeedle
+            EmitHex "41 B8 00 04 00 00 41 B9 01 00 00 00"
+        Else
+            EmitHex "6A 01 68 00 04 00 00"
+            EmitB1 &HFF: EmitModRmBp 6, ndlDisp                         ' push pNeedle
+            EmitB1 &H50                                                 ' push sliceBstr
+        End If
+        EmitCallNativePtr pCmp
+        EmitB1 &H89: EmitModRmBp 0, m_scratchDisp2                      ' [scratch2] = cmpRes
+        EmitPtrMovFromBp 1, m_scratchDisp1
+        EmitCallNative1Rcx pFree
+        EmitB1 &H8B: EmitModRmBp 0, m_scratchDisp2
+        EmitHex "83 F8 01 0F 94 C0 0F B6 C0"
     End If
-    EmitCallNativePtr pCmp
-    EmitB1 &H89: EmitModRmBp 0, m_scratchDisp2                  ' [scratch2] = cmpRes
-    EmitPtrMovFromBp 1, m_scratchDisp1
-    EmitCallNative1Rcx pFree
-    EmitB1 &H8B: EmitModRmBp 0, m_scratchDisp2
-    EmitHex "83 F8 01 0F 94 C0 0F B6 C0"
     PatchRel32 pJmpEndBin
     PatchRel32 pJmpEndNo
 End Sub
@@ -45363,12 +46207,13 @@ Private Function EmitInStrRevOp() As Boolean
     FlushTosToStack
 
     Dim base As Long: base = m_vsp - 4
+    If base + 5 >= MAX_VSTACK Then Exit Function
     Dim cmpDisp As Long: cmpDisp = EvalSlotDisp(base + 0)
     Dim startDisp As Long: startDisp = EvalSlotDisp(base + 1)
     Dim ndlDisp As Long: ndlDisp = EvalSlotDisp(base + 2)
     Dim hayDisp As Long: hayDisp = EvalSlotDisp(base + 3)
-    Dim cchNdlDisp As Long: cchNdlDisp = EvalSlotDisp(30)
-    Dim curPosDisp As Long: curPosDisp = EvalSlotDisp(31)
+    Dim cchNdlDisp As Long: cchNdlDisp = EvalSlotDisp(base + 4)
+    Dim curPosDisp As Long: curPosDisp = EvalSlotDisp(base + 5)
 
     ' Validate compare in {0, 1} and (start == -1 Or start >= 1)
     EmitB1 &H8B: EmitModRmBp 2, cmpDisp
@@ -45454,6 +46299,7 @@ Private Function EmitReplaceBstrOp() As Boolean
     FlushTosToStack
 
     Dim base As Long: base = m_vsp - 6
+    If base + 11 >= MAX_VSTACK Then Exit Function
     Dim cmpDisp As Long: cmpDisp = EvalSlotDisp(base + 0)
     Dim cntDisp As Long: cntDisp = EvalSlotDisp(base + 1)
     Dim startDisp As Long: startDisp = EvalSlotDisp(base + 2)
@@ -45461,12 +46307,12 @@ Private Function EmitReplaceBstrOp() As Boolean
     Dim fndDisp As Long: fndDisp = EvalSlotDisp(base + 4)
     Dim exprDisp As Long: exprDisp = EvalSlotDisp(base + 5)
 
-    Dim pTailDisp As Long: pTailDisp = EvalSlotDisp(26)
-    Dim cchTailDisp As Long: cchTailDisp = EvalSlotDisp(27)
-    Dim cchFndDisp As Long: cchFndDisp = EvalSlotDisp(28)
-    Dim cchRepDisp As Long: cchRepDisp = EvalSlotDisp(29)
-    Dim curIdxDisp As Long: curIdxDisp = EvalSlotDisp(30)
-    Dim outPtrDisp As Long: outPtrDisp = EvalSlotDisp(31)
+    Dim pTailDisp As Long: pTailDisp = EvalSlotDisp(base + 6)
+    Dim cchTailDisp As Long: cchTailDisp = EvalSlotDisp(base + 7)
+    Dim cchFndDisp As Long: cchFndDisp = EvalSlotDisp(base + 8)
+    Dim cchRepDisp As Long: cchRepDisp = EvalSlotDisp(base + 9)
+    Dim curIdxDisp As Long: curIdxDisp = EvalSlotDisp(base + 10)
+    Dim outPtrDisp As Long: outPtrDisp = EvalSlotDisp(base + 11)
 
     ' 1. Validate start >= 1, count >= -1, compare in {0, 1}
     EmitB1 &H8B: EmitModRmBp 0, startDisp
@@ -45564,8 +46410,18 @@ Private Function EmitReplaceBstrOp() As Boolean
     EmitJccFixup &H80, fkErrOverflow
     EmitB1 &H3: EmitModRmBp 0, cchTailDisp                      ' add eax, cchTail
     EmitJccFixup &H80, fkErrOverflow
+    EmitB1 &H3D: EmitI32 &H3FFFFFFF                             ' guard BSTR byte-length overflow (> 2GB)
+    Dim jRepSzOk As Long: jRepSzOk = EmitJcc8(&H76)
+    EmitB1 &HB8: EmitI32 HR_ERR_OUT_OF_MEM
+    EmitJmpFixup fkLeaveRetWithHr
+    PatchRel8 jRepSzOk
 
     Call ClearCallArgs: AddCallArgImm 0: AddCallArgReg32 0: EmitCallNativeArgs pAlloc
+    EmitPtrOp2 &H85, &HC0
+    Dim jRepAlOk As Long: jRepAlOk = EmitJcc8(&H75)
+    EmitB1 &HB8: EmitI32 HR_ERR_OUT_OF_MEM
+    EmitJmpFixup fkLeaveRetWithHr
+    PatchRel8 jRepAlOk
     EmitPtrMovToBp 0, outPtrDisp
     EmitPtrMovToBp 0, exprDisp
 
@@ -46260,6 +47116,7 @@ Private Function EmitVarUnboxOp(ByVal dstTk As JITTypeKind, ByVal isCDate As Boo
     Dim pFastJmp3 As Long: pFastJmp3 = -1
     Dim pFastJmp4 As Long: pFastJmp4 = -1
     Dim pFastJmp5 As Long: pFastJmp5 = -1
+    Dim pFastJmp6 As Long: pFastJmp6 = -1
 
     If dstTk = tyR8 And (Not isCDate) Then
         ' Fast 1: VT_R8 (5) or VT_DATE (7) -> movsd xmm0, [rax + 8]
@@ -46285,6 +47142,30 @@ Private Function EmitVarUnboxOp(ByVal dstTk As JITTypeKind, ByVal isCDate As Boo
         EmitB4 &H66, &HF, &H57, &HC0                            ' xorpd xmm0, xmm0
         EmitB1 &HE9: pFastJmp3 = m_pos: EmitI32 0
         PatchRel8 jnzR8emp
+
+        ' Fast 4: VT_I2 (2) or VT_BOOL (11) -> cvtsi2sd xmm0, sx16([rax + 8])
+        EmitB3 &H83, &HF9, 2
+        Dim jeR8i2 As Long: jeR8i2 = EmitJcc8(&H74)
+        EmitB3 &H83, &HF9, 11
+        Dim jneR8i2 As Long: jneR8i2 = EmitJcc8(&H75)
+        PatchRel8 jeR8i2
+        EmitHex "0F BF 48 08 66 0F 57 C0 F2 0F 2A C1"
+        EmitB1 &HE9: pFastJmp4 = m_pos: EmitI32 0
+        PatchRel8 jneR8i2
+
+        ' Fast 5: VT_R4 (4) -> cvtss2sd xmm0, dword ptr [rax + 8]
+        EmitB3 &H83, &HF9, 4
+        Dim jneR8r4 As Long: jneR8r4 = EmitJcc8(&H75)
+        EmitHex "F3 0F 5A 40 08"
+        EmitB1 &HE9: pFastJmp5 = m_pos: EmitI32 0
+        PatchRel8 jneR8r4
+
+        ' Fast 6: VT_UI1 (17) -> cvtsi2sd xmm0, zx8([rax + 8])
+        EmitB3 &H83, &HF9, 17
+        Dim jneR8u1 As Long: jneR8u1 = EmitJcc8(&H75)
+        EmitHex "0F B6 48 08 66 0F 57 C0 F2 0F 2A C1"
+        EmitB1 &HE9: pFastJmp6 = m_pos: EmitI32 0
+        PatchRel8 jneR8u1
     ElseIf dstTk = tyI4 Then
         ' Fast 1: VT_I4 (3)
         EmitB3 &H83, &HF9, 3
@@ -46297,7 +47178,17 @@ Private Function EmitVarUnboxOp(ByVal dstTk As JITTypeKind, ByVal isCDate As Boo
         EmitB1 &HE9: pFastJmp1 = m_pos: EmitI32 0
         PatchRel8 jneI4a
 
-        ' Fast 2: VT_I2 (2) or VT_BOOL (11)
+        ' Fast 2: VT_R8 (5) -> inline Banker's-rounding cvtsd2si (Excel Range.Value2 integer cells, 10x-15x faster!)
+        EmitB3 &H83, &HF9, 5
+        Dim jneI4r8 As Long: jneI4r8 = EmitJcc8(&H75)
+        EmitHex "F2 0F 2D 50 08 81 FA 00 00 00 80"              ' cvtsd2si edx, qword [rax+8]; cmp edx, 0x80000000
+        Dim jeI4r8Slow As Long: jeI4r8Slow = EmitJcc8(&H74)     ' overflow/NaN/INT_MIN -> slow path
+        If m_isX64 Then EmitB3 &H48, &H63, &HC2 Else EmitB2 &H89, &HD0
+        EmitB1 &HE9: pFastJmp4 = m_pos: EmitI32 0
+        PatchRel8 jeI4r8Slow
+        PatchRel8 jneI4r8
+
+        ' Fast 3: VT_I2 (2) or VT_BOOL (11)
         EmitB3 &H83, &HF9, 2
         Dim jeI4i2 As Long: jeI4i2 = EmitJcc8(&H74)
         EmitB3 &H83, &HF9, 11
@@ -46311,12 +47202,19 @@ Private Function EmitVarUnboxOp(ByVal dstTk As JITTypeKind, ByVal isCDate As Boo
         EmitB1 &HE9: pFastJmp2 = m_pos: EmitI32 0
         PatchRel8 jneI4b
 
-        ' Fast 3: VT_EMPTY (0) -> 0
+        ' Fast 4: VT_EMPTY (0) -> 0
         EmitB2 &H85, &HC9
         Dim jnzI4emp As Long: jnzI4emp = EmitJcc8(&H75)
         EmitB2 &H31, &HC0
         EmitB1 &HE9: pFastJmp3 = m_pos: EmitI32 0
         PatchRel8 jnzI4emp
+
+        ' Fast 5: VT_UI1 (17) -> movzx eax, byte ptr [rax + 8]
+        EmitB3 &H83, &HF9, 17
+        Dim jneI4u1 As Long: jneI4u1 = EmitJcc8(&H75)
+        EmitHex "0F B6 40 08"
+        EmitB1 &HE9: pFastJmp5 = m_pos: EmitI32 0
+        PatchRel8 jneI4u1
     ElseIf dstTk = tyBool Then
         EmitB3 &H83, &HF9, 11
         Dim jneBl As Long: jneBl = EmitJcc8(&H75)
@@ -46383,6 +47281,7 @@ LoadCoercedUnbox:
     If pFastJmp3 >= 0 Then PatchRel32 pFastJmp3, posUnboxDone
     If pFastJmp4 >= 0 Then PatchRel32 pFastJmp4, posUnboxDone
     If pFastJmp5 >= 0 Then PatchRel32 pFastJmp5, posUnboxDone
+    If pFastJmp6 >= 0 Then PatchRel32 pFastJmp6, posUnboxDone
 
     m_vTypes(m_vsp - 1) = dstTk
     m_tosInReg = True
@@ -46473,6 +47372,33 @@ Private Sub EmitWriteCoercedScratchToByRefTarget(ByVal savedDstPtrDisp As Long)
     Dim pJmpByRefDone As Long: pJmpByRefDone = EmitJmp32()
     PatchRel8 jneNotBstr
 
+    ' T == 9 or 13 (VT_DISPATCH / VT_UNKNOWN): steal owned COM pointer from varScratch+8 into *pTarget (write-before-release!)
+    EmitB3 &H83, &HF8, 9
+    Dim jeObjBr As Long: jeObjBr = EmitJcc8(&H74)
+    EmitB3 &H83, &HF8, 13
+    Dim jneNotObjBr As Long: jneNotObjBr = EmitJcc8(&H75)
+    PatchRel8 jeObjBr
+    EmitLoadBpToReg m_varScratchDisp + 8, tyPtr, 0, True
+    EmitB2 &H66, &HC7: EmitModRmBp 0, m_varScratchDisp: EmitI16 0
+    EmitAssignObjAtSlotPtr False
+    Dim pJmpByRefObjDone As Long: pJmpByRefObjDone = EmitJmp32()
+    PatchRel8 jneNotObjBr
+
+    ' T == 14 (VT_DECIMAL): 16-byte struct copy from varScratch+0
+    EmitB3 &H83, &HF8, 14
+    Dim jneNotDecBr As Long: jneNotDecBr = EmitJcc8(&H75)
+    If m_isX64 Or HostSupportsSse2() Then
+        EmitB2 &HF, &H10: EmitModRmBp 0, m_varScratchDisp
+        EmitB3 &HF, &H11, &H1
+    Else
+        EmitB1 &H8B: EmitModRmBp 0, m_varScratchDisp: EmitB2 &H89, &H1
+        EmitB1 &H8B: EmitModRmBp 0, m_varScratchDisp + 4: EmitB3 &H89, &H41, 4
+        EmitB1 &H8B: EmitModRmBp 0, m_varScratchDisp + 8: EmitB3 &H89, &H41, 8
+        EmitB1 &H8B: EmitModRmBp 0, m_varScratchDisp + 12: EmitB3 &H89, &H41, 12
+    End If
+    Dim pJmpByRefDecDone As Long: pJmpByRefDecDone = EmitJmp32()
+    PatchRel8 jneNotDecBr
+
     ' T == 17 (1 byte: VT_UI1)
     EmitB3 &H83, &HF8, 17
     Dim jneNot1 As Long: jneNot1 = EmitJcc8(&H75)
@@ -46492,9 +47418,12 @@ Private Sub EmitWriteCoercedScratchToByRefTarget(ByVal savedDstPtrDisp As Long)
     Dim jDone2 As Long: EmitB1 &HEB: jDone2 = m_pos: EmitB1 0
     PatchRel8 jneNot2
 
-    ' T == 3 or 4 (4 bytes: VT_I4 / VT_R4)
+    ' T == 3, 4, or 10 (4 bytes: VT_I4 / VT_R4 / VT_ERROR)
+    EmitB3 &H83, &HF8, 10
+    Dim jeErr4 As Long: jeErr4 = EmitJcc8(&H74)
     EmitB3 &H83, &HF8, 4
     Dim ja8 As Long: ja8 = EmitJcc8(&H77)
+    PatchRel8 jeErr4
     EmitB1 &H8B: EmitModRmBp 0, m_varScratchDisp + 8
     EmitB2 &H89, &H1
     Dim jDone4 As Long: EmitB1 &HEB: jDone4 = m_pos: EmitB1 0
@@ -46507,6 +47436,8 @@ Private Sub EmitWriteCoercedScratchToByRefTarget(ByVal savedDstPtrDisp As Long)
         EmitB1 &H8B: EmitModRmBp 0, m_varScratchDisp + 12
         EmitB3 &H89, &H41, 4
     End If
+    PatchRel32 pJmpByRefObjDone
+    PatchRel32 pJmpByRefDecDone
 
     Dim posEnd As Long: posEnd = m_pos
     PatchRel32 pJmpByRefDone, posEnd
@@ -46701,14 +47632,23 @@ Private Function EmitVarIdxElemOp(ByVal tmpVarOff As Long, ByVal nDims As Long, 
     Dim saOffBnd As Long: saOffBnd = m_abi.offSaBnd
     Dim pJmpFast2DDone As Long: pJmpFast2DDone = -1
 
-    ' Hot-first 2D Range.Value2 (VT_ARRAY | VT_VARIANT = 0x200C) fast path when both indices are already tyI4!
+    ' Hot-first 2D Range.Value2 (0x200C or ByRef 0x600C) fast path when both indices are already tyI4!
     ' Skips 150B VT_DISPATCH island, avoids index coercion, and avoids double reload of pVarGrid.
     Dim didHotFirst2D As Boolean: didHotFirst2D = False
     If nDims = 2 And m_vTypes(baseSlot) = tyI4 And m_vTypes(baseSlot + 1) = tyI4 Then
         didHotFirst2D = True
         EmitB3 &H66, &H81, &H3A: EmitI16 &H200C&                ' cmp word ptr [rdx], 0x200C
+        Dim jHot2DByRef As Long: jHot2DByRef = EmitJcc8(&H75)
+        If m_isX64 Then EmitHex "48 8B 52 08" Else EmitHex "8B 52 08"
+        Dim jHot2DGotSa As Long: jHot2DGotSa = EmitJcc8(&HEB)
+        PatchRel8 jHot2DByRef
+        EmitB3 &H66, &H81, &H3A: EmitI16 &H600C&                ' cmp word ptr [rdx], 0x600C (ByRef Variant 2D grid!)
         Dim pJneHot2D As Long: pJneHot2D = EmitJcc32(&H85)
         If m_isX64 Then EmitHex "48 8B 52 08 48 85 D2" Else EmitHex "8B 52 08 85 D2"
+        EmitJccFixup &H84, fkErrSubscript
+        EmitPtrOp2 &H8B, &H12                                   ' mov rdx/edx, [rdx/edx] (deref SAFEARRAY**)
+        PatchRel8 jHot2DGotSa
+        EmitPtrOp2 &H85, &HD2
         EmitJccFixup &H84, fkErrSubscript
         EmitB4 &H66, &H83, &H3A, 2                              ' cmp word ptr [rdx], 2 (cDims == 2)
         EmitJccFixup &H85, fkErrSubscript
@@ -46791,16 +47731,20 @@ Private Function EmitVarIdxElemOp(ByVal tmpVarOff As Long, ByVal nDims As Long, 
     EmitLoadBpToReg EvalSlotDisp(baseSlot + nDims), tyPtr, 2, True ' RDX/EDX = pVarGrid
     EmitDerefVarByRefVariantInRdx
 
-    ' Ultra-fast zero-copy inline path for 2D VT_ARRAY | VT_VARIANT (when indices needed I4 coercion)
+    ' Ultra-fast zero-copy inline path for 2D VT_ARRAY | VT_VARIANT (0x200C or ByRef 0x600C)
     If nDims = 2 And (Not didHotFirst2D) Then
         EmitB3 &H66, &H81, &H3A: EmitI16 &H200C&                ' cmp word ptr [rdx], 0x200C
+        Dim jGen2DByRef As Long: jGen2DByRef = EmitJcc8(&H75)
+        If m_isX64 Then EmitHex "48 8B 52 08" Else EmitHex "8B 52 08"
+        Dim jGen2DGotSa As Long: jGen2DGotSa = EmitJcc8(&HEB)
+        PatchRel8 jGen2DByRef
+        EmitB3 &H66, &H81, &H3A: EmitI16 &H600C&                ' cmp word ptr [rdx], 0x600C
         Dim pJneGen2D As Long: pJneGen2D = EmitJcc32(&H85)
-
-        If m_isX64 Then
-            EmitHex "48 8B 52 08 48 85 D2"
-        Else
-            EmitHex "8B 52 08 85 D2"
-        End If
+        If m_isX64 Then EmitHex "48 8B 52 08 48 85 D2" Else EmitHex "8B 52 08 85 D2"
+        EmitJccFixup &H84, fkErrSubscript
+        EmitPtrOp2 &H8B, &H12                                   ' mov rdx/edx, [rdx/edx]
+        PatchRel8 jGen2DGotSa
+        EmitPtrOp2 &H85, &HD2
         EmitJccFixup &H84, fkErrSubscript
         EmitB4 &H66, &H83, &H3A, 2                              ' cmp word ptr [rdx], 2 (cDims == 2)
         EmitJccFixup &H85, fkErrSubscript
@@ -47344,24 +48288,12 @@ Private Function EmitVarPredOp(ByVal predId As Long) As Boolean
             Dim pJnzNumArr As Long: pJnzNumArr = EmitJcc32(&H85)
 
             EmitHex "89 CA 81 E2 FF 3F 00 00"
-            ' Numeric Excel cell fast path: VT_R8 (5)
-            EmitB3 &H83, &HFA, 5
-            Dim pJeNumR8 As Long: pJeNumR8 = EmitJcc32(&H84)
-            ' VT_EMPTY (0) -> True in VBA (Empty coerces to 0); VT_NULL (1) -> False!
-            EmitB2 &H85, &HD2                                   ' VT_EMPTY (0)?
-            Dim pJzNumEmpty As Long: pJzNumEmpty = EmitJcc32(&H84)
-            EmitB3 &H83, &HFA, 1                                ' VT_NULL (1) -> False
-            Dim pJbeNumFalse1 As Long: pJbeNumFalse1 = EmitJcc32(&H84)
-            EmitB3 &H83, &HFA, 6                                ' 2..6 (I2, I4, R4, R8, Cy) -> True!
-            Dim pJbeNumTrue2 As Long: pJbeNumTrue2 = EmitJcc32(&H86)
-            EmitB3 &H83, &HFA, 11                               ' VT_BOOL -> True
-            Dim pJeNumBool As Long: pJeNumBool = EmitJcc32(&H84)
-            EmitB3 &H83, &HFA, 14                               ' VT_DECIMAL -> True
-            Dim pJeNumDec As Long: pJeNumDec = EmitJcc32(&H84)
-            EmitB3 &H83, &HFA, 17                               ' VT_UI1 -> True
-            Dim pJeNumUI1 As Long: pJeNumUI1 = EmitJcc32(&H84)
-            EmitB3 &H83, &HFA, 20                               ' VT_I8 -> True
-            Dim pJeNumI8 As Long: pJeNumI8 = EmitJcc32(&H84)
+            ' Single-bitmask check for numeric VTs {0,2,3,4,5,6,11,14,17,20} = 0x12487D (preserves RAX=pVar & RCX=vt!)
+            EmitB3 &H83, &HFA, 20                               ' cmp edx, 20
+            Dim pJaNumFalse As Long: pJaNumFalse = EmitJcc32(&H87)
+            EmitB1 &HC7: EmitModRmBp 0, m_scratchDisp1: EmitI32 &H12487D&
+            EmitB2 &HF, &HA3: EmitModRmBp 2, m_scratchDisp1     ' bt dword ptr [bp + m_scratchDisp1], edx
+            Dim pJcNumTrue As Long: pJcNumTrue = EmitJcc32(&H82)
             EmitB3 &H83, &HFA, 8                                ' VT_BSTR -> parse via VarR8FromStr!
             Dim pJneNumFalse2 As Long: pJneNumFalse2 = EmitJcc32(&H85)
 
@@ -47399,7 +48331,7 @@ Private Function EmitVarPredOp(ByVal predId As Long) As Boolean
 
             Dim posNumFalse As Long: posNumFalse = m_pos
             PatchRel32 pJnzNumArr, posNumFalse
-            PatchRel32 pJbeNumFalse1, posNumFalse
+            PatchRel32 pJaNumFalse, posNumFalse
             PatchRel32 pJneNumFalse2, posNumFalse
             PatchRel32 pJzNumNullBstr, posNumFalse
             PatchRel32 pJeNumEmptyBstr, posNumFalse
@@ -47411,13 +48343,7 @@ Private Function EmitVarPredOp(ByVal predId As Long) As Boolean
             EmitB2 &H31, &HC0                                   ' al = 0
             Dim jNumDone As Long: EmitB1 &HEB: jNumDone = m_pos: EmitB1 0
 
-            PatchRel32 pJeNumR8
-            PatchRel32 pJzNumEmpty
-            PatchRel32 pJbeNumTrue2
-            PatchRel32 pJeNumBool
-            PatchRel32 pJeNumDec
-            PatchRel32 pJeNumUI1
-            PatchRel32 pJeNumI8
+            PatchRel32 pJcNumTrue
             PatchRel32 pJzNumParsedOk
             EmitB2 &HB0, 1                                      ' mov al, 1
             PatchRel8 jNumDone
@@ -48824,23 +49750,30 @@ Private Function TryEmitVectorizedFloatDotLoop(ByRef m As JITMethodIR, _
             End If
         Else
             If HostSupportsAvx() Then
-                EmitHex "C5 EC 57 D2 C5 E4 57 DB"
-                Dim posAvx16S As Long: posAvx16S = m_pos
-                EmitB4 &H41, &H83, &HFA, 16
-                Dim jAvx16S As Long: jAvx16S = EmitJcc8(&H7C)
-                EmitB4 &HC4, &HC1, &H7C, &H10: EmitB1 &H8
+                ' 4-accumulator 32-wide AVX+FMA3 Single DotProduct (128 B/iter, hides 4-cycle FMA latency!)
+                EmitHex "C5 EC 57 D2 C5 E4 57 DB C5 DC 57 E4 C5 D4 57 ED"
+                Dim posAvx32S As Long: posAvx32S = m_pos
+                EmitB4 &H41, &H83, &HFA, 32
+                Dim pJlAvx32S As Long: pJlAvx32S = EmitJcc32(&H8C)
+                EmitHex "C4 C1 7C 10 00 C4 C1 7C 10 48 20"
                 If HostSupportsFma3() Then
-                    EmitB4 &HC4, &HC2, &H75, fmaDot: EmitB1 &H11
-                    EmitB4 &HC4, &HC1, &H7C, &H10: EmitB2 &H60, 32
-                    EmitB4 &HC4, &HC2, &H5D, fmaDot: EmitB2 &H59, 32
+                    EmitB4 &HC4, &HC2, &H7D, fmaDot: EmitB1 &H11
+                    EmitB4 &HC4, &HC2, &H75, fmaDot: EmitB2 &H59, 32
+                    EmitHex "C4 C1 7C 10 40 40 C4 C1 7C 10 48 60"
+                    EmitB4 &HC4, &HC2, &H7D, fmaDot: EmitB2 &H61, 64
+                    EmitB4 &HC4, &HC2, &H75, fmaDot: EmitB2 &H69, 96
                 Else
-                    EmitB4 &HC4, &HC1, &H74, &H59: EmitB1 &H9: EmitB4 &HC5, &HEC, sseRedOpc, &HD1
-                    EmitHex "C4 C1 7C 10 60 20 C4 C1 5C 59 61 20": EmitB4 &HC5, &HE4, sseRedOpc, &HDC
+                    EmitB4 &HC4, &HC1, &H7C, &H59: EmitB1 &H1: EmitB4 &HC5, &HEC, sseRedOpc, &HD0
+                    EmitB4 &HC4, &HC1, &H74, &H59: EmitB2 &H49, 32: EmitB4 &HC5, &HE4, sseRedOpc, &HD9
+                    EmitHex "C4 C1 7C 10 40 40 C4 C1 7C 59 41 40": EmitB4 &HC5, &HDC, sseRedOpc, &HE0
+                    EmitHex "C4 C1 7C 10 48 60 C4 C1 74 59 49 60": EmitB4 &HC5, &HD4, sseRedOpc, &HE9
                 End If
-                EmitHex "49 83 C0 40 49 83 C1 40 41 83 EA 10"
-                EmitJmpKnown posAvx16S
-                PatchRel8 jAvx16S
-                EmitHex "C5 EC 58 D3 C4 E3 7D 19 D1 01 C5 E8 58 D1 C5 F8 77 0F 12 CA 0F 58 D1 66 0F 70 CA 01 F3 0F 58 D1"
+                EmitHex "49 81 C0 80 00 00 00 49 81 C1 80 00 00 00 41 83 EA 20"
+                EmitJmpKnown posAvx32S
+                PatchRel32 pJlAvx32S
+                EmitHex "C5 EC 58 D3 C5 DC 58 E5 C5 EC 58 D4 C4 E3 7D 19 D1 01 C5 E8 58 D1 C5 F8 77"
+                EmitLoadVarOrBpToReg accOff, accTk, 0
+                EmitHex "0F 12 CA 0F 58 D1 66 0F 70 CA 01 F3 0F 58 D1"
             Else
                 EmitHex "0F 57 D2 0F 57 DB"
                 Dim posSse8S As Long: posSse8S = m_pos
@@ -48938,19 +49871,23 @@ Private Function TryEmitVectorizedFloatSumLoop(ByRef m As JITMethodIR, _
 
     If m_unchecked Then
         If HostSupportsAvx() Then
-            EmitHex IIf(isR8, "C5 ED 57 D2 C5 E5 57 DB", "C5 EC 57 D2 C5 E4 57 DB")
+            ' 4-accumulator 16-Double / 32-Single AVX Sum (128 B/iter, hides 4-cycle vaddpd/ps latency!)
+            EmitHex IIf(isR8, "C5 ED 57 D2 C5 E5 57 DB C5 DD 57 E4 C5 D5 57 ED", _
+                              "C5 EC 57 D2 C5 E4 57 DB C5 DC 57 E4 C5 D4 57 ED")
             Dim posAvx As Long: posAvx = m_pos
-            EmitB4 &H41, &H83, &HFA, IIf(isR8, 8, 16)
+            EmitB4 &H41, &H83, &HFA, IIf(isR8, 16, 32)
             Dim jAvxDone As Long: jAvxDone = EmitJcc8(&H7C)
             EmitB4 &HC4, &HC1, IIf(isR8, &H6D, &H6C), sseOpc: EmitB1 &H10
             EmitB4 &HC4, &HC1, IIf(isR8, &H65, &H64), sseOpc: EmitB2 &H58, 32
-            EmitB4 &H49, &H83, &HC0, &H40: EmitB4 &H41, &H83, &HEA, IIf(isR8, 8, 16)
+            EmitB4 &HC4, &HC1, IIf(isR8, &H5D, &H5C), sseOpc: EmitB2 &H60, 64
+            EmitB4 &HC4, &HC1, IIf(isR8, &H55, &H54), sseOpc: EmitB2 &H68, 96
+            EmitHex "49 81 C0 80 00 00 00": EmitB4 &H41, &H83, &HEA, IIf(isR8, 16, 32)
             EmitJmpKnown posAvx
             PatchRel8 jAvxDone
             If isR8 Then
-                EmitHex "C5 ED 58 D3 C4 E3 7D 19 D1 01 C5 E9 58 D1 C5 F8 77 66 0F 28 CA 66 0F 15 C9 F2 0F 58 D1 F2 0F 58 C2"
+                EmitHex "C5 ED 58 D3 C5 DD 58 E5 C5 ED 58 D4 C4 E3 7D 19 D1 01 C5 E9 58 D1 C5 F8 77 66 0F 28 CA 66 0F 15 C9 F2 0F 58 D1 F2 0F 58 C2"
             Else
-                EmitHex "C5 EC 58 D3 C4 E3 7D 19 D1 01 C5 E8 58 D1 C5 F8 77 0F 12 CA 0F 58 D1 66 0F 70 CA 01 F3 0F 58 D1"
+                EmitHex "C5 EC 58 D3 C5 DC 58 E5 C5 EC 58 D4 C4 E3 7D 19 D1 01 C5 E8 58 D1 C5 F8 77 0F 12 CA 0F 58 D1 66 0F 70 CA 01 F3 0F 58 D1"
                 If accTk = tyR4 Then EmitB4 &HF3, &HF, &H58, &HC2 Else EmitHex "F3 0F 5A D2 F2 0F 58 C2"
             End If
         Else
@@ -49048,18 +49985,20 @@ Private Function TryEmitVectorizedLongSumLoop(ByRef m As JITMethodIR, _
     If m_unchecked Then
         Dim sseIntOpc As Byte: sseIntOpc = IIf(redOp = irAdd, &HFE, &HFA)
         If HostSupportsAvx2() Then
-            ' Phase 16: 16-Wide Unrolled 256-Bit AVX2 Integer Sum (vpaddd / vpsubd, 64 bytes/iter + vzeroupper)
-            EmitHex "C5 ED EF D2 C5 E5 EF DB"
-            Dim posLSum16 As Long: posLSum16 = m_pos
-            EmitB4 &H41, &H83, &HFA, 16
-            Dim jLSum16Done As Long: jLSum16Done = EmitJcc8(&H7C)
+            ' 4-accumulator 32-Wide Unrolled 256-Bit AVX2 Integer Sum (128 bytes/iter + vzeroupper)
+            EmitHex "C5 ED EF D2 C5 E5 EF DB C5 DD EF E4 C5 D5 EF ED"
+            Dim posLSum32 As Long: posLSum32 = m_pos
+            EmitB4 &H41, &H83, &HFA, 32
+            Dim jLSum32Done As Long: jLSum32Done = EmitJcc8(&H7C)
             EmitB4 &HC4, &HC1, &H6D, sseIntOpc: EmitB1 &H10         ' vpaddd/vpsubd ymm2, ymm2, [r8]
             EmitB4 &HC4, &HC1, &H65, sseIntOpc: EmitB2 &H58, 32     ' vpaddd/vpsubd ymm3, ymm3, [r8 + 32]
-            EmitHex "49 83 C0 40 41 83 EA 10"
-            EmitJmpKnown posLSum16
+            EmitB4 &HC4, &HC1, &H5D, sseIntOpc: EmitB2 &H60, 64     ' vpaddd/vpsubd ymm4, ymm4, [r8 + 64]
+            EmitB4 &HC4, &HC1, &H55, sseIntOpc: EmitB2 &H68, 96     ' vpaddd/vpsubd ymm5, ymm5, [r8 + 96]
+            EmitHex "49 81 C0 80 00 00 00 41 83 EA 20"
+            EmitJmpKnown posLSum32
 
-            PatchRel8 jLSum16Done
-            EmitHex "C5 ED FE D3 C4 E3 7D 39 D1 01 C5 E9 FE D1 C5 F8 77 66 0F 70 CA 4E 66 0F FE D1 66 0F 70 CA 01 66 0F FE D1 66 0F 7E D1 01 C8"
+            PatchRel8 jLSum32Done
+            EmitHex "C5 ED FE D3 C5 DD FE E5 C5 ED FE D4 C4 E3 7D 39 D1 01 C5 E9 FE D1 C5 F8 77 66 0F 70 CA 4E 66 0F FE D1 66 0F 70 CA 01 66 0F FE D1 66 0F 7E D1 01 C8"
         Else
             ' 8-Wide Unrolled SSE2 Integer Sum (paddd / psubd, 32 bytes/iter)
             EmitHex "66 0F EF D2 66 0F EF DB"
@@ -49243,6 +50182,22 @@ Private Function TryEmitVectorizedMatMul2DColDaxpyLoop(ByRef m As JITMethodIR, _
     If m_unchecked Then
         If HostSupportsAvx() Then
             EmitHex "C5 D9 C6 E4 00 C4 E3 5D 18 E4 01"
+            If HostSupportsFma3() Then
+                ' 4x unrolled 16-Double FMA3 DAXPY (ymm0..ymm3, 128 B/iter, saturates dual FMA ports!)
+                Dim fmaMm16 As Byte: fmaMm16 = IIf(combOp = irAdd, &HB8, &HBC)
+                Dim posMmAvx16 As Long: posMmAvx16 = m_pos
+                EmitB4 &H41, &H83, &HFA, 16
+                Dim jMmAvx16Done As Long: jMmAvx16Done = EmitJcc8(&H7C)
+                EmitHex "C4 C1 7D 10 01 C4 C1 7D 10 49 20 C4 C1 7D 10 51 40 C4 C1 7D 10 59 60"
+                EmitB4 &HC4, &HC2, &HDD, fmaMm16: EmitB1 &H0
+                EmitB4 &HC4, &HC2, &HDD, fmaMm16: EmitB2 &H48, 32
+                EmitB4 &HC4, &HC2, &HDD, fmaMm16: EmitB2 &H50, 64
+                EmitB4 &HC4, &HC2, &HDD, fmaMm16: EmitB2 &H58, 96
+                EmitHex "C4 C1 7D 11 01 C4 C1 7D 11 49 20 C4 C1 7D 11 51 40 C4 C1 7D 11 59 60"
+                EmitHex "49 81 C0 80 00 00 00 49 81 C1 80 00 00 00 41 83 EA 10"
+                EmitJmpKnown posMmAvx16
+                PatchRel8 jMmAvx16Done
+            End If
             Dim posMmAvx4 As Long: posMmAvx4 = m_pos
             EmitB4 &H41, &H83, &HFA, 4
             Dim jMmAvx4Done As Long: jMmAvx4Done = EmitJcc8(&H7C)
@@ -49409,16 +50364,45 @@ Private Function TryEmitVectorizedMatMul2DRowDotLoop(ByRef m As JITMethodIR, _
     Dim sseRedOpc As Byte: sseRedOpc = IIf(redOp = irAdd, &H58, &H5C)
 
     If m_unchecked Then
-        EmitB4 &H66, &HF, &H57, &HDB                            ' xorpd xmm3, xmm3
-        Dim posRow2 As Long: posRow2 = m_pos
-        EmitB4 &H41, &H83, &HFA, 2
-        Dim jRow2Done As Long: jRow2Done = EmitJcc8(&H7C)
-        EmitHex "F2 41 0F 10 08 66 43 0F 16 0C 18 66 41 0F 10 11 66 0F 59 CA"
-        EmitB4 &H66, &HF, sseRedOpc, &HD9                       ' addpd/subpd xmm3, xmm1
-        EmitHex "4F 8D 04 58 49 83 C1 10 41 83 EA 02"
-        EmitJmpKnown posRow2
-        PatchRel8 jRow2Done
-        EmitHex "66 0F 28 CB 66 0F 15 C9 F2 0F 58 D9 F2 0F 58 C3"
+        If HostSupportsAvx() Then
+            ' 8-wide (2x4-wide) AVX+FMA3 strided RowDot (ymm3 + ymm4 independent accumulators!)
+            EmitHex "C5 E5 57 DB C5 DD 57 E4"                   ' vxorpd ymm3,ymm3,ymm3; vxorpd ymm4,ymm4,ymm4
+            Dim fmaRowOpc As Byte: fmaRowOpc = IIf(redOp = irAdd, &HB8, &HBC)
+            Dim posRow8 As Long: posRow8 = m_pos
+            EmitB4 &H41, &H83, &HFA, 8
+            Dim pJlRow8Done As Long: pJlRow8Done = EmitJcc32(&H8C)
+            ' Pack 4 strided a(i, k..k+3) into ymm1
+            EmitHex "C4 C1 7B 10 08 C4 81 71 16 0C 18 4F 8D 04 58 C4 C1 7B 10 10 C4 81 69 16 14 18 C4 E3 75 18 CA 01 4F 8D 04 58"
+            If HostSupportsFma3() Then
+                EmitB4 &HC4, &HC2, &HF5, fmaRowOpc: EmitB1 &H19 ' vfmadd231pd/vfnmadd231pd ymm3, ymm1, [r9]
+            Else
+                EmitHex "C4 C1 75 59 09"                        ' vmulpd ymm1, ymm1, [r9]
+                EmitB4 &HC5, &HE5, sseRedOpc, &HD9              ' vaddpd/vsubpd ymm3, ymm3, ymm1
+            End If
+            ' Pack next 4 strided a(i, k+4..k+7) into ymm1
+            EmitHex "C4 C1 7B 10 08 C4 81 71 16 0C 18 4F 8D 04 58 C4 C1 7B 10 10 C4 81 69 16 14 18 C4 E3 75 18 CA 01 4F 8D 04 58"
+            If HostSupportsFma3() Then
+                EmitB4 &HC4, &HC2, &HF5, fmaRowOpc: EmitB2 &H61, 32 ' vfmadd231pd/vfnmadd231pd ymm4, ymm1, [r9+32]
+            Else
+                EmitHex "C4 C1 75 59 49 20"                     ' vmulpd ymm1, ymm1, [r9+32]
+                EmitB4 &HC5, &HDD, sseRedOpc, &HE1              ' vaddpd/vsubpd ymm4, ymm4, ymm1
+            End If
+            EmitHex "49 83 C1 40 41 83 EA 08"
+            EmitJmpKnown posRow8
+            PatchRel32 pJlRow8Done
+            EmitHex "C5 E5 58 DC C4 E3 7D 19 D9 01 C5 E1 58 D9 C5 F8 77 66 0F 28 CB 66 0F 15 C9 F2 0F 58 D9 F2 0F 58 C3"
+        Else
+            EmitB4 &H66, &HF, &H57, &HDB                        ' xorpd xmm3, xmm3
+            Dim posRow2 As Long: posRow2 = m_pos
+            EmitB4 &H41, &H83, &HFA, 2
+            Dim jRow2Done As Long: jRow2Done = EmitJcc8(&H7C)
+            EmitHex "F2 41 0F 10 08 66 43 0F 16 0C 18 66 41 0F 10 11 66 0F 59 CA"
+            EmitB4 &H66, &HF, sseRedOpc, &HD9                   ' addpd/subpd xmm3, xmm1
+            EmitHex "4F 8D 04 58 49 83 C1 10 41 83 EA 02"
+            EmitJmpKnown posRow2
+            PatchRel8 jRow2Done
+            EmitHex "66 0F 28 CB 66 0F 15 C9 F2 0F 58 D9 F2 0F 58 C3"
+        End If
     End If
 
     Dim posTail As Long: posTail = m_pos
@@ -49915,6 +50899,34 @@ Private Function TryEmitSpeculativeVarGridSumLoop(ByRef m As JITMethodIR, _
     EmitLoadVarOrBpToReg accOff, tyR8, 0                        ' xmm0 = acc
 
     Dim sseOp As Byte: sseOp = IIf(redOp = irAdd, &H58, &H5C)   ' addsd / subsd
+    ' 4x unrolled 4-accumulator speculative VT_R8 loop in Unchecked mode (breaks 4-cycle addsd serial chain!)
+    Dim jSpecTailSkip As Long: jSpecTailSkip = -1
+    If m_unchecked Then
+        EmitHex "66 0F 57 C9 66 0F 57 D2 66 0F 57 DB"           ' xorpd xmm1..xmm3
+        Dim posSpec4 As Long: posSpec4 = m_pos
+        EmitB4 &H48, &H83, &HF9, 4                              ' cmp rcx, 4
+        Dim jSpec4Done0 As Long: jSpec4Done0 = EmitJcc8(&H72)   ' jb .spec4_done
+        EmitHex "4F 8D 04 1A 4F 8D 0C 5A 4B 8D 14 58"           ' r8=r10+r11; r9=r10+2*r11; rdx=r8+2*r11
+        EmitHex "66 41 83 3A 05"                                ' cmp word [r10], 5
+        Dim jSpec4Done1 As Long: jSpec4Done1 = EmitJcc8(&H75)
+        EmitHex "66 41 83 38 05"                                ' cmp word [r8], 5
+        Dim jSpec4Done2 As Long: jSpec4Done2 = EmitJcc8(&H75)
+        EmitHex "66 41 83 39 05"                                ' cmp word [r9], 5
+        Dim jSpec4Done3 As Long: jSpec4Done3 = EmitJcc8(&H75)
+        EmitHex "66 83 3A 05"                                   ' cmp word [rdx], 5
+        Dim jSpec4Done4 As Long: jSpec4Done4 = EmitJcc8(&H75)
+        EmitB4 &HF2, &H41, &HF, sseOp: EmitB2 &H42, 8           ' xmm0 +/-= [r10+8]
+        EmitB4 &HF2, &H41, &HF, sseOp: EmitB2 &H48, 8           ' xmm1 +/-= [r8+8]
+        EmitB4 &HF2, &H41, &HF, sseOp: EmitB2 &H51, 8           ' xmm2 +/-= [r9+8]
+        EmitB3 &HF2, &HF, sseOp: EmitB2 &H5A, 8                 ' xmm3 +/-= [rdx+8]
+        EmitHex "4E 8D 14 1A 48 83 E9 04"                       ' lea r10, [rdx + r11]; sub rcx, 4
+        EmitJmpKnown posSpec4
+        PatchRel8 jSpec4Done0: PatchRel8 jSpec4Done1: PatchRel8 jSpec4Done2: PatchRel8 jSpec4Done3: PatchRel8 jSpec4Done4
+        EmitHex "F2 0F 58 C1 F2 0F 58 D3 F2 0F 58 C2"           ' xmm0 += xmm1; xmm2 += xmm3; xmm0 += xmm2
+        EmitB3 &H48, &H85, &HC9                                 ' test rcx, rcx
+        jSpecTailSkip = EmitJcc8(&H74)
+    End If
+
     Dim posSpecLp As Long: posSpecLp = m_pos
     EmitHex "66 41 83 3A 05"                                    ' cmp word ptr [r10], 5 (VT_R8)
     Dim jNonR8 As Long: jNonR8 = EmitJcc8(&H75)
@@ -49922,6 +50934,7 @@ Private Function TryEmitSpeculativeVarGridSumLoop(ByRef m As JITMethodIR, _
     Dim posSpecNxt As Long: posSpecNxt = m_pos
     EmitHex "4D 01 DA 48 FF C9"                                 ' add r10, r11; dec rcx
     EmitB2 &H75, CByte((posSpecLp - (m_pos + 2)) And &HFF&)     ' jnz .lp
+    If jSpecTailSkip >= 0 Then PatchRel8 jSpecTailSkip
 
     ' Finished all elements! In Checked mode verify VB_FINITE(xmm0); on Inf/NaN bail without committing acc/i!
     If Not m_unchecked Then
@@ -49932,24 +50945,24 @@ Private Function TryEmitSpeculativeVarGridSumLoop(ByRef m As JITMethodIR, _
     EmitB1 &H8B: EmitModRmBp 0, limitDisp
     EmitB3 &H83, &HC0, 1
     EmitStoreTosToVarOrBp iOff, tyI4
-    outEndIdx = idx + lastRel
+    outEndIdx = idx + lastRel + 1
     outJmpPatch = EmitJmp32()
 
     ' Cold inline handler for VT_EMPTY (0), VT_I4 (3), VT_I2 (2) -> avoids aborting speculative loop on blanks/ints!
     PatchRel8 jNonR8
     EmitHex "66 41 83 3A 00"                                    ' VT_EMPTY?
-    EmitB2 &H74, CByte((posSpecNxt - (m_pos + 2)) And &HFF&)
+    EmitJccKnown &H84, posSpecNxt
     EmitHex "66 41 83 3A 03"                                    ' VT_I4?
     Dim jChkI2 As Long: jChkI2 = EmitJcc8(&H75)
     EmitHex "F2 41 0F 2A 4A 08"                                 ' cvtsi2sd xmm1, dword [r10 + 8]
     EmitB4 &HF2, &HF, sseOp, &HC1                               ' addsd/subsd xmm0, xmm1
-    EmitB2 &HEB, CByte((posSpecNxt - (m_pos + 2)) And &HFF&)
+    EmitJmpKnown posSpecNxt
     PatchRel8 jChkI2
     EmitHex "66 41 83 3A 02"                                    ' VT_I2?
     EmitJcc32Push &H85, fb, fbCnt                               ' other vt (BSTR/Error/Null) -> bail to scalar from original i!
     EmitHex "41 0F BF 42 08 F2 0F 2A C8"                        ' movsx eax, word [r10+8]; cvtsi2sd xmm1, eax
     EmitB4 &HF2, &HF, sseOp, &HC1
-    EmitB2 &HEB, CByte((posSpecNxt - (m_pos + 2)) And &HFF&)
+    EmitJmpKnown posSpecNxt
 
     PatchRel32List fb, fbCnt
     TryEmitSpeculativeVarGridSumLoop = True
@@ -50031,20 +51044,23 @@ Private Function TryEmitVectorizedLoopX86(ByRef m As JITMethodIR, _
 
     ' --- Pattern 1: 1D Double() DotProduct (8-wide 256-bit AVX/FMA3 + Checked SSE2) ---
     If (idx + 13) < m.instCount Then
+        Dim okX86DotR8 As Boolean: okX86DotR8 = False
         If m.insts(idx + 1).op = irLdVal And m.insts(idx + 1).dataType = tyR8 And m.insts(idx + 1).arg1 < 0 _
            And m.insts(idx + 2).op = irLdVal And m.insts(idx + 2).dataType = tyI4 And m.insts(idx + 2).arg1 < 0 _
            And m.insts(idx + 3).op = irLdByRef And m.insts(idx + 3).arg1 <> 0 _
            And m.insts(idx + 4).op = irArrLd1D And m.insts(idx + 4).dataType = tyR8 _
            And m.insts(idx + 5).op = irLdVal And m.insts(idx + 5).arg1 = m.insts(idx + 2).arg1 _
-           And m.insts(idx + 6).op = irLdByRef And m.insts(idx + 6).arg1 <> 0 _
-           And m.insts(idx + 7).op = irArrLd1D And m.insts(idx + 7).dataType = tyR8 _
-           And m.insts(idx + 8).op = irMul And m.insts(idx + 8).dataType = tyR8 _
-           And (m.insts(idx + 9).op = irAdd Or m.insts(idx + 9).op = irSub) And m.insts(idx + 9).dataType = tyR8 _
-           And m.insts(idx + 10).op = irStVal And m.insts(idx + 10).arg1 = m.insts(idx + 1).arg1 _
-           And m.insts(idx + 11).op = irBos _
-           And m.insts(idx + 12).op = irLdVarAddr And m.insts(idx + 12).arg1 = m.insts(idx + 2).arg1 _
-           And m.insts(idx + 13).op = irNext And m.insts(idx + 13).dataType = tyI4 _
-           And m.insts(idx + 13).arg2 = m.insts(idx).byteOffset Then
+           And m.insts(idx + 6).op = irLdByRef And m.insts(idx + 6).arg1 <> 0 Then
+            okX86DotR8 = (m.insts(idx + 7).op = irArrLd1D And m.insts(idx + 7).dataType = tyR8 _
+                          And m.insts(idx + 8).op = irMul And m.insts(idx + 8).dataType = tyR8 _
+                          And (m.insts(idx + 9).op = irAdd Or m.insts(idx + 9).op = irSub) And m.insts(idx + 9).dataType = tyR8 _
+                          And m.insts(idx + 10).op = irStVal And m.insts(idx + 10).arg1 = m.insts(idx + 1).arg1 _
+                          And m.insts(idx + 11).op = irBos _
+                          And m.insts(idx + 12).op = irLdVarAddr And m.insts(idx + 12).arg1 = m.insts(idx + 2).arg1 _
+                          And m.insts(idx + 13).op = irNext And m.insts(idx + 13).dataType = tyI4 _
+                          And m.insts(idx + 13).arg2 = m.insts(idx).byteOffset)
+        End If
+        If okX86DotR8 Then
             Dim cleanD1 As Boolean: cleanD1 = True
             For k = idx + 1 To idx + 13
                 If m.insts(k).isJumpTarget Then cleanD1 = False: Exit For
@@ -50134,19 +51150,22 @@ Private Function TryEmitVectorizedLoopX86(ByRef m As JITMethodIR, _
             End If
             Dim lastS As Long: lastS = 13 + hasCastS
             If (idx + lastS) < m.instCount Then
+                Dim okX86DotR4 As Boolean: okX86DotR4 = False
                 If m.insts(idx + 2).op = irLdVal And m.insts(idx + 2).dataType = tyI4 And m.insts(idx + 2).arg1 < 0 _
                    And m.insts(idx + 3).op = irLdByRef And m.insts(idx + 3).arg1 <> 0 _
                    And m.insts(idx + 4).op = irArrLd1D And m.insts(idx + 4).dataType = tyR4 _
                    And m.insts(idx + 5).op = irLdVal And m.insts(idx + 5).arg1 = m.insts(idx + 2).arg1 _
-                   And m.insts(idx + 6).op = irLdByRef And m.insts(idx + 6).arg1 <> 0 _
-                   And m.insts(idx + 7).op = irArrLd1D And m.insts(idx + 7).dataType = tyR4 _
-                   And m.insts(idx + 8).op = irMul And (m.insts(idx + 8).dataType = tyR4 Or m.insts(idx + 8).dataType = tyR8) _
-                   And (m.insts(idx + 9 + hasCastS).op = irAdd Or m.insts(idx + 9 + hasCastS).op = irSub) _
-                   And m.insts(idx + 10 + hasCastS).op = irStVal And m.insts(idx + 10 + hasCastS).arg1 = m.insts(idx + 1).arg1 _
-                   And m.insts(idx + 11 + hasCastS).op = irBos _
-                   And m.insts(idx + 12 + hasCastS).op = irLdVarAddr And m.insts(idx + 12 + hasCastS).arg1 = m.insts(idx + 2).arg1 _
-                   And m.insts(idx + 13 + hasCastS).op = irNext And m.insts(idx + 13 + hasCastS).dataType = tyI4 _
-                   And m.insts(idx + 13 + hasCastS).arg2 = m.insts(idx).byteOffset Then
+                   And m.insts(idx + 6).op = irLdByRef And m.insts(idx + 6).arg1 <> 0 Then
+                    okX86DotR4 = (m.insts(idx + 7).op = irArrLd1D And m.insts(idx + 7).dataType = tyR4 _
+                                  And m.insts(idx + 8).op = irMul And (m.insts(idx + 8).dataType = tyR4 Or m.insts(idx + 8).dataType = tyR8) _
+                                  And (m.insts(idx + 9 + hasCastS).op = irAdd Or m.insts(idx + 9 + hasCastS).op = irSub) _
+                                  And m.insts(idx + 10 + hasCastS).op = irStVal And m.insts(idx + 10 + hasCastS).arg1 = m.insts(idx + 1).arg1 _
+                                  And m.insts(idx + 11 + hasCastS).op = irBos _
+                                  And m.insts(idx + 12 + hasCastS).op = irLdVarAddr And m.insts(idx + 12 + hasCastS).arg1 = m.insts(idx + 2).arg1 _
+                                  And m.insts(idx + 13 + hasCastS).op = irNext And m.insts(idx + 13 + hasCastS).dataType = tyI4 _
+                                  And m.insts(idx + 13 + hasCastS).arg2 = m.insts(idx).byteOffset)
+                End If
+                If okX86DotR4 Then
                     Dim cleanS1 As Boolean: cleanS1 = True
                     For k = idx + 1 To idx + lastS
                         If m.insts(k).isJumpTarget Then cleanS1 = False: Exit For
@@ -50370,13 +51389,16 @@ Private Function TryEmitVectorizedLoopX86(ByRef m As JITMethodIR, _
                                             EmitX86VecSaveRegs
                                             EmitB1 &H8B: EmitModRmBp 6, EvalSlotDisp(3) ' esi = &a(i)
                                             If isR8Mm Then
-                                                EmitHex "C4 E2 7D 19 D0 C5 FD 28 D9"
-                                                m_buf(m_pos - 1) = &HDA
+                                                ' AVX1-safe broadcast xmm0 -> ymm2, ymm3 (no AVX2-only reg vbroadcastsd!)
+                                                EmitHex "C5 FB 12 D0 C4 E3 6D 18 D2 01 C5 FD 28 DA"
                                                 posAvx = m_pos
                                                 EmitB3 &H83, &HF9, 8
-                                                EmitB1 &H7C: jAvxDone = m_pos: EmitB1 0
-                                                EmitB4 &HC5, &HED, mmOpcX, &H16             ' vmaxpd/vminpd ymm2, ymm2, [esi]
-                                                EmitB4 &HC5, &HE5, mmOpcX, &H5E: EmitB1 32  ' vmaxpd/vminpd ymm3, ymm3, [esi+32]
+                                                EmitB1 &H72: jAvxDone = m_pos: EmitB1 0
+                                                ' NaN-preserving order: load a(i) into ymm1 (1st src), keep best in ymm2/ymm3 (2nd src)
+                                                EmitHex "C5 FD 10 0E"                       ' vmovupd ymm1, [esi]
+                                                EmitB4 &HC5, &HF5, mmOpcX, &HD2             ' vmaxpd/vminpd ymm2, ymm1, ymm2
+                                                EmitHex "C5 FD 10 4E 20"                    ' vmovupd ymm1, [esi+32]
+                                                EmitB4 &HC5, &HF5, mmOpcX, &HDB             ' vmaxpd/vminpd ymm3, ymm1, ymm3
                                                 EmitB3 &H83, &HC6, 64: EmitB3 &H83, &HE9, 8
                                                 EmitJmpKnown posAvx
                                                 PatchRel8 jAvxDone
@@ -50387,12 +51409,15 @@ Private Function TryEmitVectorizedLoopX86(ByRef m As JITMethodIR, _
                                                 EmitB4 &HF2, &HF, mmOpcX, &HD1
                                                 EmitB4 &HF2, &HF, mmOpcX, &HC2
                                             Else
-                                                EmitHex "C4 E2 7D 18 D0 C5 FC 28 DA"
+                                                ' AVX1-safe broadcast xmm0 -> ymm2, ymm3
+                                                EmitHex "C5 F8 C6 D0 00 C4 E3 6D 18 D2 01 C5 FC 28 DA"
                                                 posAvx = m_pos
                                                 EmitB3 &H83, &HF9, 16
-                                                EmitB1 &H7C: jAvxDone = m_pos: EmitB1 0
-                                                EmitB4 &HC5, &HEC, mmOpcX, &H16             ' vmaxps/vminps ymm2, ymm2, [esi]
-                                                EmitB4 &HC5, &HE4, mmOpcX, &H5E: EmitB1 32  ' vmaxps/vminps ymm3, ymm3, [esi+32]
+                                                EmitB1 &H72: jAvxDone = m_pos: EmitB1 0
+                                                EmitHex "C5 FC 10 0E"                       ' vmovups ymm1, [esi]
+                                                EmitB4 &HC5, &HF4, mmOpcX, &HD2             ' vmaxps/vminps ymm2, ymm1, ymm2
+                                                EmitHex "C5 FC 10 4E 20"                    ' vmovups ymm1, [esi+32]
+                                                EmitB4 &HC5, &HF4, mmOpcX, &HDB             ' vmaxps/vminps ymm3, ymm1, ymm3
                                                 EmitB3 &H83, &HC6, 64: EmitB3 &H83, &HE9, 16
                                                 EmitJmpKnown posAvx
                                                 PatchRel8 jAvxDone
@@ -50408,7 +51433,15 @@ Private Function TryEmitVectorizedLoopX86(ByRef m As JITMethodIR, _
                                             posTail = m_pos
                                             EmitB2 &H85, &HC9
                                             EmitB2 &HF, &H84: pJzDone = m_pos: EmitI32 0
-                                            EmitB4 CByte(IIf(isR8Mm, &HF2, &HF3)), &HF, mmOpcX, &H6 ' maxsd/ss xmm0, [esi]
+                                            If isR8Mm Then
+                                                EmitHex "F2 0F 10 0E"                       ' movsd xmm1, [esi]
+                                                EmitB4 &HF2, &HF, mmOpcX, &HC8              ' maxsd/minsd xmm1, xmm0 (keeps xmm0 on NaN)
+                                                EmitHex "66 0F 28 C1"                       ' movapd xmm0, xmm1
+                                            Else
+                                                EmitHex "F3 0F 10 0E"                       ' movss xmm1, [esi]
+                                                EmitB4 &HF3, &HF, mmOpcX, &HC8              ' maxss/minss xmm1, xmm0
+                                                EmitHex "0F 28 C1"                          ' movaps xmm0, xmm1
+                                            End If
                                             EmitB3 &H83, &HC6, IIf(isR8Mm, 8, 4): EmitB3 &H83, &HE9, 1
                                             EmitJmpKnown posTail
                                             EmitX86VecFinishLoop pJzDone, True, accOff, mmTk, limitDisp, iOff, qM + 2, outEndIdx, outJmpPatch, pFb1, pFb2, pFb3, pFb4
@@ -50488,22 +51521,25 @@ Private Function TryEmitVectorizedLoopX86(ByRef m As JITMethodIR, _
 
     ' --- Pattern 8: 2D Double() Column-Contiguous DAXPY (j-k-i MatrixMultiply inner loop, 8-wide AVX/FMA3 + Checked SSE2!) ---
     If (idx + 21) < m.instCount Then
+        Dim okX86Col2D As Boolean: okX86Col2D = False
         If m.insts(idx + 1).op = irLdVal And m.insts(idx + 1).dataType = tyI4 And m.insts(idx + 1).arg1 < 0 _
            And m.insts(idx + 2).op = irLdVal And m.insts(idx + 2).dataType = tyI4 And m.insts(idx + 2).arg1 <> m.insts(idx + 1).arg1 _
            And m.insts(idx + 3).op = irLdByRef And m.insts(idx + 3).arg1 <> 0 _
            And m.insts(idx + 4).op = irArrAddrND And m.insts(idx + 4).arg1 = 2 _
            And m.insts(idx + 5).op = irMemLdOff And m.insts(idx + 5).arg1 = 0 And m.insts(idx + 5).dataType = tyR8 _
            And m.insts(idx + 12).op = irMul And m.insts(idx + 12).dataType = tyR8 _
-           And (m.insts(idx + 13).op = irAdd Or m.insts(idx + 13).op = irSub) And m.insts(idx + 13).dataType = tyR8 _
-           And m.insts(idx + 14).op = irLdVal And m.insts(idx + 14).arg1 = m.insts(idx + 1).arg1 _
-           And m.insts(idx + 15).op = irLdVal And m.insts(idx + 15).arg1 = m.insts(idx + 2).arg1 _
-           And m.insts(idx + 16).op = irLdByRef And m.insts(idx + 16).arg1 = m.insts(idx + 3).arg1 _
-           And m.insts(idx + 17).op = irArrAddrND And m.insts(idx + 17).arg1 = 2 _
-           And m.insts(idx + 18).op = irMemStOff And m.insts(idx + 18).arg1 = 0 And m.insts(idx + 18).dataType = tyR8 _
-           And m.insts(idx + 19).op = irBos _
-           And m.insts(idx + 20).op = irLdVarAddr And m.insts(idx + 20).arg1 = m.insts(idx + 1).arg1 _
-           And m.insts(idx + 21).op = irNext And m.insts(idx + 21).dataType = tyI4 _
-           And m.insts(idx + 21).arg2 = m.insts(idx).byteOffset Then
+           And (m.insts(idx + 13).op = irAdd Or m.insts(idx + 13).op = irSub) And m.insts(idx + 13).dataType = tyR8 Then
+            okX86Col2D = (m.insts(idx + 14).op = irLdVal And m.insts(idx + 14).arg1 = m.insts(idx + 1).arg1 _
+                          And m.insts(idx + 15).op = irLdVal And m.insts(idx + 15).arg1 = m.insts(idx + 2).arg1 _
+                          And m.insts(idx + 16).op = irLdByRef And m.insts(idx + 16).arg1 = m.insts(idx + 3).arg1 _
+                          And m.insts(idx + 17).op = irArrAddrND And m.insts(idx + 17).arg1 = 2 _
+                          And m.insts(idx + 18).op = irMemStOff And m.insts(idx + 18).arg1 = 0 And m.insts(idx + 18).dataType = tyR8 _
+                          And m.insts(idx + 19).op = irBos _
+                          And m.insts(idx + 20).op = irLdVarAddr And m.insts(idx + 20).arg1 = m.insts(idx + 1).arg1 _
+                          And m.insts(idx + 21).op = irNext And m.insts(idx + 21).dataType = tyI4 _
+                          And m.insts(idx + 21).arg2 = m.insts(idx).byteOffset)
+        End If
+        If okX86Col2D Then
             Dim cleanM8 As Boolean: cleanM8 = True
             For k = idx + 1 To idx + 21
                 If m.insts(k).isJumpTarget Then cleanM8 = False: Exit For
@@ -50532,7 +51568,7 @@ Private Function TryEmitVectorizedLoopX86(ByRef m As JITMethodIR, _
                 End If
                 slotA = FindSACacheSlot(aArg8, 2)
                 slotOut = FindSACacheSlot(cArg8, 2)
-                If aArg8 > 0 And kOff8 <> iOff And slotA >= 0 And slotOut >= 0 Then
+                If aArg8 <> 0 And kOff8 <> iOff And slotA >= 0 And slotOut >= 0 Then
                     Dim cDispA8 As Long: cDispA8 = m_saCaches(slotA).cacheBpDisp
                     Dim cDispC8 As Long: cDispC8 = m_saCaches(slotOut).cacheBpDisp
                     redOp = m.insts(idx + 13).op: sseOpc = IIf(redOp = irAdd, &H58, &H5C)
@@ -50555,11 +51591,12 @@ Private Function TryEmitVectorizedLoopX86(ByRef m As JITMethodIR, _
                     EmitB1 &H8B: EmitModRmBp 6, EvalSlotDisp(3)     ' esi = &a(i, k)
                     EmitB1 &H8B: EmitModRmBp 7, EvalSlotDisp(4)     ' edi = &c(i, j)
                     If m_unchecked And hasAvx Then
-                        EmitB4 &HC4, &HE2, &H7D, &H19: EmitB1 &HD0  ' vbroadcastsd ymm2, xmm0
+                        ' AVX1-safe broadcast xmm0 -> ymm2 (no AVX2-only reg vbroadcastsd!)
+                        EmitHex "C5 FB 12 D0 C4 E3 6D 18 D2 01"
                         Dim fma8 As Byte: fma8 = IIf(redOp = irAdd, &HB8, &HBC)
                         posAvx = m_pos
                         EmitB3 &H83, &HF9, 8
-                        EmitB1 &H7C: jAvxDone = m_pos: EmitB1 0
+                        EmitB1 &H72: jAvxDone = m_pos: EmitB1 0
                         If hasFma3 Then
                             EmitB4 &HC5, &HFD, &H10, &HF                    ' vmovupd ymm1, [edi]
                             EmitB4 &HC4, &HE2, &HED, fma8: EmitB1 &HE       ' vfmadd231pd ymm1, ymm2, [esi]
@@ -50629,6 +51666,7 @@ Private Function TryEmitVectorizedLoopX86(ByRef m As JITMethodIR, _
 
     ' --- Pattern 9: 2D Double() Textbook i-j-k MatrixMultiply RowDot (2-wide SSE2 + Checked SSE2!) ---
     If (idx + 17) < m.instCount Then
+        Dim okX86Row2D As Boolean: okX86Row2D = False
         If m.insts(idx + 1).op = irLdVal And m.insts(idx + 1).dataType = tyR8 And m.insts(idx + 1).arg1 < 0 _
            And m.insts(idx + 2).op = irLdVal And m.insts(idx + 2).dataType = tyI4 _
            And m.insts(idx + 3).op = irLdVal And m.insts(idx + 3).dataType = tyI4 And m.insts(idx + 3).arg1 < 0 _
@@ -50636,17 +51674,19 @@ Private Function TryEmitVectorizedLoopX86(ByRef m As JITMethodIR, _
            And m.insts(idx + 5).op = irArrAddrND And m.insts(idx + 5).arg1 = 2 _
            And m.insts(idx + 6).op = irMemLdOff And m.insts(idx + 6).arg1 = 0 And m.insts(idx + 6).dataType = tyR8 _
            And m.insts(idx + 7).op = irLdVal And m.insts(idx + 7).arg1 = m.insts(idx + 3).arg1 _
-           And m.insts(idx + 8).op = irLdVal And m.insts(idx + 8).dataType = tyI4 _
-           And m.insts(idx + 9).op = irLdByRef And m.insts(idx + 9).arg1 <> 0 _
-           And m.insts(idx + 10).op = irArrAddrND And m.insts(idx + 10).arg1 = 2 _
-           And m.insts(idx + 11).op = irMemLdOff And m.insts(idx + 11).arg1 = 0 And m.insts(idx + 11).dataType = tyR8 _
-           And m.insts(idx + 12).op = irMul And m.insts(idx + 12).dataType = tyR8 _
-           And (m.insts(idx + 13).op = irAdd Or m.insts(idx + 13).op = irSub) And m.insts(idx + 13).dataType = tyR8 _
-           And m.insts(idx + 14).op = irStVal And m.insts(idx + 14).arg1 = m.insts(idx + 1).arg1 _
-           And m.insts(idx + 15).op = irBos _
-           And m.insts(idx + 16).op = irLdVarAddr And m.insts(idx + 16).arg1 = m.insts(idx + 3).arg1 _
-           And m.insts(idx + 17).op = irNext And m.insts(idx + 17).dataType = tyI4 _
-           And m.insts(idx + 17).arg2 = m.insts(idx).byteOffset Then
+           And m.insts(idx + 8).op = irLdVal And m.insts(idx + 8).dataType = tyI4 Then
+            okX86Row2D = (m.insts(idx + 9).op = irLdByRef And m.insts(idx + 9).arg1 <> 0 _
+                          And m.insts(idx + 10).op = irArrAddrND And m.insts(idx + 10).arg1 = 2 _
+                          And m.insts(idx + 11).op = irMemLdOff And m.insts(idx + 11).arg1 = 0 And m.insts(idx + 11).dataType = tyR8 _
+                          And m.insts(idx + 12).op = irMul And m.insts(idx + 12).dataType = tyR8 _
+                          And (m.insts(idx + 13).op = irAdd Or m.insts(idx + 13).op = irSub) And m.insts(idx + 13).dataType = tyR8 _
+                          And m.insts(idx + 14).op = irStVal And m.insts(idx + 14).arg1 = m.insts(idx + 1).arg1 _
+                          And m.insts(idx + 15).op = irBos _
+                          And m.insts(idx + 16).op = irLdVarAddr And m.insts(idx + 16).arg1 = m.insts(idx + 3).arg1 _
+                          And m.insts(idx + 17).op = irNext And m.insts(idx + 17).dataType = tyI4 _
+                          And m.insts(idx + 17).arg2 = m.insts(idx).byteOffset)
+        End If
+        If okX86Row2D Then
             Dim cleanM9 As Boolean: cleanM9 = True
             For k = idx + 1 To idx + 17
                 If m.insts(k).isJumpTarget Then cleanM9 = False: Exit For
@@ -50866,6 +51906,39 @@ Private Function VecNodeRegDepth(ByVal nid As Long, ByRef nOp() As Long, ByRef n
     End If
 End Function
 
+Private Sub VecCountEmitCost(ByVal nid As Long, ByRef nOp() As Long, ByRef nL() As Long, ByRef nR() As Long, _
+                             ByVal isChecked As Boolean, ByRef outNodes As Long, ByRef outTraps As Long)
+    If nid < 0 Or outNodes > 128 Then Exit Sub
+    outNodes = outNodes + 1
+    Dim op As Long: op = nOp(nid)
+    If op >= 3 And op <= 6 Then
+        VecCountEmitCost nL(nid), nOp, nL, nR, isChecked, outNodes, outTraps
+        VecCountEmitCost nR(nid), nOp, nL, nR, isChecked, outNodes, outTraps
+        If isChecked And op = 6 Then outTraps = outTraps + 2
+    ElseIf op >= 7 And op <= 11 Then
+        VecCountEmitCost nL(nid), nOp, nL, nR, isChecked, outNodes, outTraps
+        If isChecked And op = 9 Then outTraps = outTraps + 1
+    End If
+End Sub
+
+Private Function VecNodeContainsIdx(ByVal nid As Long, ByVal targetId As Long, ByRef nL() As Long, ByRef nR() As Long) As Boolean
+    If nid < 0 Then Exit Function
+    If nid = targetId Then VecNodeContainsIdx = True: Exit Function
+    If nL(nid) >= 0 Then
+        If VecNodeContainsIdx(nL(nid), targetId, nL, nR) Then VecNodeContainsIdx = True: Exit Function
+    End If
+    If nR(nid) >= 0 Then
+        If VecNodeContainsIdx(nR(nid), targetId, nL, nR) Then VecNodeContainsIdx = True: Exit Function
+    End If
+End Function
+
+Private Sub EmitAvx256FmaReg(ByVal fmaOpc As Byte, ByVal isR8 As Boolean, _
+                             ByVal dst As Long, ByVal src1 As Long, ByVal src2 As Long)
+    ' VEX.256.66.0F38.W{1|0} <B8=fmadd231|BA=fmsub231|BC=fnmadd231> dst, src1, src2 (dst = +/- src1*src2 +/- dst)
+    EmitB3 &HC4, &HE2, CByte(IIf(isR8, &H80, 0) Or (((Not src1) And 15) * 8) Or 5)
+    EmitB2 fmaOpc, CByte(&HC0 Or ((dst And 7) * 8) Or (src2 And 7))
+End Sub
+
 Private Sub EmitVecExprNode(ByVal nid As Long, ByVal dstReg As Long, ByVal isR8 As Boolean, _
                             ByRef nOp() As Long, ByRef nL() As Long, ByRef nR() As Long, ByRef nAux() As Long, _
                             ByRef arrRegs() As Long, ByRef arrPtrDisps() As Long, ByRef constDisps() As Long, _
@@ -50888,6 +51961,35 @@ Private Sub EmitVecExprNode(ByVal nid As Long, ByVal dstReg As Long, ByVal isR8 
             EmitAvx256LoadBp dstReg, constDisps(nAux(nid)), isR8
 
         Case 3, 4, 5, 6 ' +, -, *, /
+            ' Wave 5A FMA3 Fusion (Unchecked mode only; preserves 0-ULP rounding in Checked mode!)
+            If (op = 3 Or op = 4) And m_unchecked And HostSupportsFma3() Then
+                Dim maxFmaReg As Long: maxFmaReg = IIf(m_isX64, 5, 3)
+                Dim fmaAdd As Long: fmaAdd = -1
+                Dim fmaA As Long: fmaA = -1
+                Dim fmaB As Long: fmaB = -1
+                Dim fmaOpB As Byte: fmaOpB = 0
+                If nOp(nR(nid)) = 5 Then
+                    fmaAdd = nL(nid): fmaA = nL(nR(nid)): fmaB = nR(nR(nid))
+                    fmaOpB = IIf(op = 3, &HB8, &HBC)            ' L + a*b (fmadd231) / L - a*b (fnmadd231)
+                ElseIf nOp(nL(nid)) = 5 Then
+                    fmaAdd = nR(nid): fmaA = nL(nL(nid)): fmaB = nR(nL(nid))
+                    fmaOpB = IIf(op = 3, &HB8, &HBA)            ' a*b + R (fmadd231) / a*b - R (fmsub231)
+                End If
+                If fmaAdd >= 0 Then
+                    If (dstReg + VecNodeRegDepth(fmaAdd, nOp, nL, nR, False)) <= maxFmaReg _
+                       And (dstReg + 1 + VecNodeRegDepth(fmaA, nOp, nL, nR, False)) <= maxFmaReg _
+                       And (dstReg + 2 + VecNodeRegDepth(fmaB, nOp, nL, nR, False)) <= maxFmaReg Then
+                        EmitVecExprNode fmaAdd, dstReg, isR8, nOp, nL, nR, nAux, arrRegs, arrPtrDisps, constDisps, _
+                                        absConstIdx, negConstIdx, zeroDisp, trapPatches, trapCnt
+                        EmitVecExprNode fmaA, dstReg + 1, isR8, nOp, nL, nR, nAux, arrRegs, arrPtrDisps, constDisps, _
+                                        absConstIdx, negConstIdx, zeroDisp, trapPatches, trapCnt
+                        EmitVecExprNode fmaB, dstReg + 2, isR8, nOp, nL, nR, nAux, arrRegs, arrPtrDisps, constDisps, _
+                                        absConstIdx, negConstIdx, zeroDisp, trapPatches, trapCnt
+                        EmitAvx256FmaReg fmaOpB, isR8, dstReg, dstReg + 1, dstReg + 2
+                        Exit Sub
+                    End If
+                End If
+            End If
             Dim bOpc As Byte
             Select Case op
                 Case 3: bOpc = &H58
@@ -51195,6 +52297,10 @@ Private Function TryEmitGeneralExprVecLoop(ByRef m As JITMethodIR, _
                 eSp = 0
             ElseIf k < lastBodyIdx And stOff <> accOff Then
                 If VecNodeContainsAcc(eStk(0), nOp, nL, nR) Then Exit Function
+                ' Reject loop-carried scalar recurrences (stOff already read as loop-invariant constant!)
+                For ci = 0 To cCnt - 1
+                    If cKind(ci) = 2 And cOff(ci) = stOff Then Exit Function
+                Next ci
                 ' Ensure local temp is NEVER read or address-taken outside [idx..lastBodyIdx]!
                 Dim extUse As Long
                 For extUse = 0 To m.instCount - 1
@@ -51236,11 +52342,33 @@ Private Function TryEmitGeneralExprVecLoop(ByRef m As JITMethodIR, _
     Dim maxYmmRegs As Long: maxYmmRegs = IIf(m_isX64, 5, 3)
     Dim accReg As Long: accReg = IIf(m_isX64, 5, 3)
     Dim isChk As Boolean: isChk = (Not m_unchecked)
+    Dim estNodes As Long: estNodes = 0
+    Dim estTraps As Long: estTraps = 0
     If isStore Then
         If VecNodeRegDepth(storeRoot, nOp, nL, nR, isChk) > maxYmmRegs Then Exit Function
+        VecCountEmitCost storeRoot, nOp, nL, nR, isChk, estNodes, estTraps
+        If isChk Then estTraps = estTraps + 1
     Else
         For ci = 0 To termCnt - 1
             If VecNodeRegDepth(termNodes(ci), nOp, nL, nR, isChk) > maxYmmRegs Then Exit Function
+            VecCountEmitCost termNodes(ci), nOp, nL, nR, isChk, estNodes, estTraps
+            If isChk Then estTraps = estTraps + 1
+        Next ci
+    End If
+    ' Guard against exponential DAG re-emission & trapPatches(0..31) overflow + dead Checked temps
+    If estNodes > 64 Or estTraps > 30 Then Exit Function
+    If isChk And tmpCnt > 0 Then
+        For ci = 0 To tmpCnt - 1
+            Dim tmpRefd As Boolean: tmpRefd = False
+            If isStore Then
+                tmpRefd = VecNodeContainsIdx(storeRoot, tmpNode(ci), nL, nR)
+            Else
+                Dim tci As Long
+                For tci = 0 To termCnt - 1
+                    If VecNodeContainsIdx(termNodes(tci), tmpNode(ci), nL, nR) Then tmpRefd = True: Exit For
+                Next tci
+            End If
+            If Not tmpRefd Then Exit Function
         Next ci
     End If
     ' In Checked mode we also need at least 2 YMM regs (ymm0, ymm1) for the finite check
@@ -51254,7 +52382,8 @@ Private Function TryEmitGeneralExprVecLoop(ByRef m As JITMethodIR, _
     Next ci
     Dim outPtrDisp As Long
     If isStore Then
-        If outArrIdx >= 0 Then outPtrDisp = arrPtrDisps(outArrIdx) Else outPtrDisp = EvalSlotDisp(40)
+        ' Reuse slot 3 (oldAccDisp is unused when isStore=True) so slots 40..43 stay free for 32B zeroDisp!
+        If outArrIdx >= 0 Then outPtrDisp = arrPtrDisps(outArrIdx) Else outPtrDisp = EvalSlotDisp(3)
     End If
     Dim constDisps(0 To 3) As Long
     For ci = 0 To cCnt - 1
@@ -51267,7 +52396,7 @@ Private Function TryEmitGeneralExprVecLoop(ByRef m As JITMethodIR, _
         Next ci
     End If
     Dim zeroDisp As Long: zeroDisp = 0
-    If isChk And hasSqrOrDiv Then zeroDisp = EvalSlotDisp(44)
+    If isChk And hasSqrOrDiv Then zeroDisp = EvalSlotDisp(43)
 
     ' 4. Emit Preheader: bounds checks for all arrays + min-count check + alias check (for store)
     Dim fbPatches(0 To 31) As Long, fbCnt As Long: fbCnt = 0
@@ -51665,38 +52794,38 @@ Private Sub PrescanShortForwardBranches(ByRef m As JITMethodIR)
             Case irLitI2, irLitI4
                 est = 18
             Case irLitR4, irLitR8
-                est = 24
+                est = 40
             Case irLdVal, irStVal
                 If dt = tyI4 Or dt = tyI2 Or dt = tyUI1 Or dt = tyBool Or dt = tyR4 Or dt = tyR8 Then
-                    If FindPromotedLocal(m.insts(i).arg1) >= 0 Then est = 14 Else est = 22
+                    If FindPromotedLocal(m.insts(i).arg1) >= 0 Then est = 16 Else est = 26
                 Else
                     est = 1000
                 End If
             Case irLdByRef, irStByRef
                 If dt = tyI4 Or dt = tyI2 Or dt = tyUI1 Or dt = tyBool Or dt = tyR4 Or dt = tyR8 Then
-                    est = 28
+                    est = 32
                 Else
                     est = 1000
                 End If
             Case irAdd, irSub, irMul
                 If dt = tyI4 Then
-                    est = 30
+                    est = 34
                 ElseIf dt = tyI2 Or dt = tyUI1 Or dt = tyBool Or dt = tyR4 Or dt = tyR8 Then
-                    est = 48
+                    est = 64
                 Else
                     est = 1000
                 End If
             Case irAnd, irOr, irXor, irEqv, irImp, irNeg, irNot
                 If dt = tyI4 Or dt = tyI2 Or dt = tyUI1 Or dt = tyBool Then
-                    est = 30
+                    est = 34
                 ElseIf m.insts(i).op = irNeg And (dt = tyR4 Or dt = tyR8) Then
-                    est = 28
+                    est = 36
                 Else
                     est = 1000
                 End If
             Case irEq, irNe, irLt, irLe, irGt, irGe
                 If dt = tyI4 Or dt = tyI2 Or dt = tyUI1 Or dt = tyBool Or dt = tyR4 Or dt = tyR8 Then
-                    est = 34
+                    est = 44
                 Else
                     est = 1000
                 End If
@@ -51733,7 +52862,7 @@ Private Function CanUseFwdRel8(ByVal targetIrByteOff As Long) As Boolean
     Loop
     If tgtIdx <= m_curIrIdx Then Exit Function
     Dim estSpan As Long: estSpan = m_fwdEstPrefix(tgtIdx) - m_fwdEstPrefix(m_curIrIdx + 1)
-    CanUseFwdRel8 = (estSpan >= 0 And estSpan <= 104)
+    CanUseFwdRel8 = (estSpan >= 0 And estSpan <= 96)
 End Function
 
 Private Sub EmitJmpIr(ByVal targetIrByteOff As Long, Optional ByVal allowFwdRel8 As Boolean = True)
@@ -51891,11 +53020,11 @@ Private Sub EmitRexForRM(ByVal widthBytes As Long, ByVal reg As Long, ByVal base
     If w = 8 Then rex = rex Or 8
     If reg >= 8 Then rex = rex Or 4
     If baseReg >= 8 Then rex = rex Or 1
-    If rex <> &H40 Then EmitB1 rex
+    If rex <> &H40 Or (w = 1 And reg >= 4) Then EmitB1 rex
 End Sub
 
 Private Sub EmitModRmBaseDisp(ByVal reg As Long, ByVal baseReg As Long, ByVal disp As Long)
-    If baseReg = 5 Then
+    If (baseReg And 7) = 5 Then
         EmitModRmBp (reg And 7), disp
     Else
         EmitModRmRegDisp (reg And 7), (baseReg And 7), disp
@@ -52013,15 +53142,72 @@ Private Sub EmitCallNativeArgs(ByVal pFn As LongPtr)
         ' Stack-spilled args (4..N-1) first via r10 -> [rsp + i*8]
         For i = m_caCount - 1 To 4 Step -1
             EmitLoadCallArgX64 10, m_caKind(i), m_caVal(i), m_caPtr(i)
-            EmitB4 &H4C, &H89, &H54, &H24: EmitB1 CByte(i * 8)
+            Dim stOff As Long: stOff = i * 8
+            If stOff <= 127 Then
+                EmitB4 &H4C, &H89, &H54, &H24: EmitB1 CByte(stOff)
+            Else
+                EmitB4 &H4C, &H89, &H94, &H24: EmitI32 stOff
+            End If
         Next i
         Dim x64Reg(0 To 3) As Long
         x64Reg(0) = 1: x64Reg(1) = 2: x64Reg(2) = 8: x64Reg(3) = 9
         Dim nReg As Long: nReg = IIf(m_caCount < 4, m_caCount, 4)
-        For i = nReg - 1 To 0 Step -1
-            EmitLoadCallArgX64 x64Reg(i), m_caKind(i), m_caVal(i), m_caPtr(i)
-        Next i
+        ' Safe register-arg ordering: avoid clobbering a source reg needed by a lower-indexed arg
+        Dim doneR(0 To 3) As Boolean, remCnt As Long: remCnt = nReg
+        Do While remCnt > 0
+            Dim progressed As Boolean: progressed = False
+            For i = nReg - 1 To 0 Step -1
+                If Not doneR(i) Then
+                    Dim dstR As Long: dstR = x64Reg(i)
+                    Dim conflict As Boolean: conflict = False
+                    Dim jC As Long
+                    For jC = 0 To nReg - 1
+                        If jC <> i And (Not doneR(jC)) Then
+                            If (m_caKind(jC) = 1 Or m_caKind(jC) = 7) And m_caVal(jC) = dstR Then
+                                conflict = True: Exit For
+                            End If
+                        End If
+                    Next jC
+                    If Not conflict Then
+                        EmitLoadCallArgX64 dstR, m_caKind(i), m_caVal(i), m_caPtr(i)
+                        doneR(i) = True: remCnt = remCnt - 1: progressed = True
+                    End If
+                End If
+            Next i
+            If Not progressed Then
+                ' Break register cycle via r11
+                For i = 0 To nReg - 1
+                    If Not doneR(i) Then
+                        Dim cycSrc As Long: cycSrc = m_caVal(i)
+                        EmitLoadCallArgX64 11, m_caKind(i), cycSrc, m_caPtr(i)
+                        m_caVal(i) = 11
+                        Exit For
+                    End If
+                Next i
+            End If
+        Loop
     Else
+        ' Check if any arg uses EAX (reg 0) while a higher-index arg uses Case 4 (bpLea, which uses scratch reg)
+        Dim hasEaxArg As Boolean: hasEaxArg = False
+        For i = 0 To m_caCount - 1
+            If (m_caKind(i) = 1 Or m_caKind(i) = 7) And (m_caVal(i) And 7) = 0 Then hasEaxArg = True: Exit For
+        Next i
+        Dim leaScratch As Long: leaScratch = 0
+        If hasEaxArg Then
+            Dim hasEdxArg As Boolean: hasEdxArg = False
+            Dim hasEcxArg As Boolean: hasEcxArg = False
+            For i = 0 To m_caCount - 1
+                If (m_caKind(i) = 1 Or m_caKind(i) = 7) Then
+                    If (m_caVal(i) And 7) = 2 Then hasEdxArg = True
+                    If (m_caVal(i) And 7) = 1 Then hasEcxArg = True
+                End If
+            Next i
+            If Not hasEdxArg Then
+                leaScratch = 2
+            ElseIf Not hasEcxArg Then
+                leaScratch = 1
+            End If
+        End If
         For i = m_caCount - 1 To 0 Step -1
             Select Case m_caKind(i)
                 Case 1, 7
@@ -52029,7 +53215,7 @@ Private Sub EmitCallNativeArgs(ByVal pFn As LongPtr)
                 Case 2, 3
                     EmitB1 &HFF: EmitModRmBp 6, m_caVal(i)
                 Case 4
-                    EmitLeaRM 0, 5, m_caVal(i): EmitB1 &H50
+                    EmitLeaRM leaScratch, 5, m_caVal(i): EmitB1 CByte(&H50 + leaScratch)
                 Case 5
                     If m_caVal(i) >= -128 And m_caVal(i) <= 127 Then
                         EmitB2 &H6A, CByte(m_caVal(i) And &HFF&)
@@ -52080,8 +53266,10 @@ Private Sub EmitPtrOp3(ByVal op As Byte, ByVal modrm As Byte, ByVal imm As Byte)
 End Sub
 
 Private Sub EmitZeroPtrIndirect(ByVal reg As Long)
-    If m_isX64 Then EmitB1 &H48
-    EmitB2 &HC7, CByte(reg And 7): EmitI32 0
+    EmitRexForRM 0, 0, reg
+    EmitB1 &HC7
+    EmitModRmBaseDisp 0, reg, 0
+    EmitI32 0
 End Sub
 
 Private Sub EmitCallNative1Rcx(ByVal pFn As LongPtr)
@@ -52208,7 +53396,7 @@ Private Function VerifyMethodIRCfg(ByRef m As JITMethodIR) As Boolean
             Case irForInit, irForStepInit, irNext, irNextStep, irForEachInit, irForEachNext, irForEachExit
                 tOff0 = m.insts(i).arg2
             Case irOnError
-                If m.insts(i).arg1 > 0 Then tOff0 = m.insts(i).arg1
+                If m.insts(i).arg1 >= 0 Then tOff0 = m.insts(i).arg1
         End Select
         If tOff0 >= 0 Then
             Dim tIdx0 As Long
@@ -52412,8 +53600,8 @@ Private Function ValidatePrePublishInvariants(ByRef m As JITMethodIR, _
         End If
     End If
     If m_maxEvalSlot >= 0 Then
-        If m_evalBaseDisp >= 0 Or (m_evalBaseDisp - (m_maxEvalSlot * 8)) < (0 - maxFrameChk) Then
-            m_lastCgError = "Invariant: eval stack spill outside frame bounds"
+        If m_maxEvalSlot >= MAX_VSTACK Or m_evalBaseDisp >= 0 Or (m_evalBaseDisp - (m_maxEvalSlot * 8)) < (0 - maxFrameChk) Then
+            m_lastCgError = "Invariant: eval stack spill outside frame bounds (slot=" & m_maxEvalSlot & ")"
             Exit Function
         End If
     End If
@@ -52425,9 +53613,10 @@ Private Function ValidatePrePublishInvariants(ByRef m As JITMethodIR, _
     Else
         zBytes = (m.cbLocals + 3) And Not 3
     End If
-    If m.retType = tyVariant And zBytes < 24 Then zBytes = 24
-    Dim ptrSz As Long: ptrSz = PTR_SIZE
-    Dim varSz As Long: varSz = IIf(PTR_SIZE = 8, 24, 16)
+    If m.retType = tyVariant And zBytes < m_abi.cbVar Then zBytes = m_abi.cbVar
+    Dim hostVarSz As Long: hostVarSz = IIf(PTR_SIZE = 8, 24, 16)
+    Dim ptrSz As Long: ptrSz = IIf(PTR_SIZE < m_abi.cbPtr, PTR_SIZE, m_abi.cbPtr)
+    Dim varSz As Long: varSz = IIf(hostVarSz < m_abi.cbVar, hostVarSz, m_abi.cbVar)
     Dim s As Long, t As Long
 
     If m.bstrLocalCount > 0 Then
@@ -52511,6 +53700,40 @@ Private Function ValidatePrePublishInvariants(ByRef m As JITMethodIR, _
         For t = 0 To m.varLocalCount - 1
             If m.objLocals(s) = m.varLocals(t) Then
                 m_lastCgError = "Invariant: conflicting Object/Variant cleanup slot " & m.objLocals(s)
+                Exit Function
+            End If
+        Next t
+    Next s
+    For s = 0 To m.saLocalCount - 1
+        For t = 0 To m.bstrLocalCount - 1
+            If m.saLocals(s) = m.bstrLocals(t) Then
+                m_lastCgError = "Invariant: conflicting SA/BSTR cleanup slot " & m.saLocals(s)
+                Exit Function
+            End If
+        Next t
+        For t = 0 To m.varLocalCount - 1
+            If m.saLocals(s) = m.varLocals(t) Then
+                m_lastCgError = "Invariant: conflicting SA/Variant cleanup slot " & m.saLocals(s)
+                Exit Function
+            End If
+        Next t
+        For t = 0 To m.objLocalCount - 1
+            If m.saLocals(s) = m.objLocals(t) Then
+                m_lastCgError = "Invariant: conflicting SA/Object cleanup slot " & m.saLocals(s)
+                Exit Function
+            End If
+        Next t
+    Next s
+    For s = 0 To m.recLocalCount - 1
+        For t = 0 To m.bstrLocalCount - 1
+            If m.recLocals(s).frameOff = m.bstrLocals(t) Then
+                m_lastCgError = "Invariant: conflicting UDT/BSTR cleanup slot " & m.recLocals(s).frameOff
+                Exit Function
+            End If
+        Next t
+        For t = 0 To m.varLocalCount - 1
+            If m.recLocals(s).frameOff = m.varLocals(t) Then
+                m_lastCgError = "Invariant: conflicting UDT/Variant cleanup slot " & m.recLocals(s).frameOff
                 Exit Function
             End If
         Next t
@@ -53623,6 +54846,7 @@ Private Function EmitCreateObjectVarOp() As Boolean
     EmitCallNativePtr pClsid
     EmitB2 &H85, &HC0
     Dim pJnsClsidOk As Long: pJnsClsidOk = EmitJcc32(&H89)
+    EmitB2 &H66, &HC7: EmitModRmBp 0, m_varScratchDisp: EmitI16 0
     EmitB1 &HB8: EmitI32 HR_ERR_CANT_CREATE
     EmitJmpFixup fkLeaveRetWithHr
     PatchRel32 pJnsClsidOk
@@ -54232,6 +55456,22 @@ Private Function EmitAssignTypedSAOp(Optional ByVal moveFromTemp As Boolean = Fa
     PopTosIntoReg                                               ' RAX/EAX = ppSrcSA
     Call EmitRexW: EmitB1 &H3B: EmitModRmBp 0, m_scratchDisp2
     Dim pJeSelf As Long: pJeSelf = EmitJcc32(&H84)
+    ' Check destination lock & FADF_FIXEDSIZE BEFORE copying or stealing *ppSrcSA (prevents leak on Error 10!)
+    EmitPtrMovFromBp 2, m_scratchDisp2                          ' rdx/edx = ppDstSA
+    EmitPtrOp2 &H8B, &HA: EmitPtrOp2 &H85, &HC9                 ' rcx/ecx = *ppDstSA
+    Dim pJzDstCheckOk As Long: pJzDstCheckOk = EmitJcc32(&H84)
+    EmitB4 &H83, &H79, 8, 0                                     ' cLocks == 0?
+    Dim pJeUnlT As Long: pJeUnlT = EmitJcc32(&H84)
+    EmitB1 &HB8: EmitI32 HR_ERR_ARRAY_LOCKED
+    EmitJmpFixup fkLeaveRetWithHr
+    PatchRel32 pJeUnlT
+    EmitB4 &H66, &HF7, &H41, 2: EmitI16 &H10&                   ' FADF_FIXEDSIZE?
+    Dim pJzFixT As Long: pJzFixT = EmitJcc32(&H84)
+    EmitB1 &HB8: EmitI32 HR_ERR_ARRAY_LOCKED
+    EmitJmpFixup fkLeaveRetWithHr
+    PatchRel32 pJzFixT
+    PatchRel32 pJzDstCheckOk
+
     EmitPtrOp2 &H8B, &H8                                        ' rcx/ecx = *ppSrcSA
     EmitPtrMovToBp 1, m_scratchDisp1                            ' [scratch1] = pSrcSA (default)
     EmitPtrOp2 &H85, &HC9
@@ -54254,11 +55494,6 @@ Private Function EmitAssignTypedSAOp(Optional ByVal moveFromTemp As Boolean = Fa
     EmitPtrMovFromBp 2, m_scratchDisp2                          ' rdx/edx = ppDstSA
     EmitPtrOp2 &H8B, &HA: EmitPtrOp2 &H85, &HC9
     Dim pJzNoOldT As Long: pJzNoOldT = EmitJcc32(&H84)
-    EmitB4 &H83, &H79, 8, 0                                     ' cLocks == 0?
-    Dim pJeUnlT As Long: pJeUnlT = EmitJcc32(&H84)
-    EmitB1 &HB8: EmitI32 HR_ERR_ARRAY_LOCKED
-    EmitJmpFixup fkLeaveRetWithHr
-    PatchRel32 pJeUnlT
     EmitCallNative1Rcx pDestroy
     PatchRel32 pJzNoOldT
     EmitPtrMovFromBp 1, m_scratchDisp2                          ' rcx/ecx = ppDstSA
@@ -54510,9 +55745,10 @@ End Function
 Private Function EmitJoinBstrOp() As Boolean
     ' Stack: [pDelimVar:tyVariant, pSrcArrVar:tyVariant] -> [tyBstr]
     Dim pAlloc As LongPtr: pAlloc = GetOleSysAllocStringLen(m_isX64)
+    Dim pAllocByte As LongPtr: pAllocByte = GetOleSysAllocStringByteLen(m_isX64)
     Dim pCat As LongPtr: pCat = GetOleVarBstrCat(m_isX64)
     Dim pFree As LongPtr: pFree = GetOleSysFreeString(m_isX64)
-    If pAlloc = 0 Or pCat = 0 Or pFree = 0 Or m_vsp < 2 Or m_vsp + 5 > MAX_VSTACK Then Exit Function
+    If pAlloc = 0 Or pAllocByte = 0 Or pCat = 0 Or pFree = 0 Or m_vsp < 2 Or m_vsp + 5 > MAX_VSTACK Then Exit Function
     FlushTosToStack
 
     Dim base As Long: base = m_vsp - 2
@@ -54590,6 +55826,130 @@ Private Function EmitJoinBstrOp() As Boolean
     EmitB2 &H85, &HC0
     Dim pJzJnZeroElems As Long: pJzJnZeroElems = EmitJcc32(&H84)
 
+    ' O(N) two-pass fast path for 1D String() arrays (elemVt == VT_BSTR = 8): 1 allocation + linear memcpy!
+    EmitB1 &H8B: EmitModRmBp 1, elemVtDisp
+    EmitB3 &H83, &HF9, 8
+    Dim pJneJnSlow As Long: pJneJnSlow = EmitJcc32(&H85)
+
+    ' Save cElements in [idxJoinDisp], compute cbDelim into [m_scratchDisp3]
+    EmitB1 &H89: EmitModRmBp 0, idxJoinDisp
+    EmitLoadBpToReg delBstrDisp, tyPtr, 1, True
+    EmitB2 &H31, &HD2
+    EmitPtrOp2 &H85, &HC9
+    Dim jJnNoDelCb As Long: jJnNoDelCb = EmitJcc8(&H74)
+    EmitB3 &H8B, &H51, &HFC                                     ' edx = [delBstr - 4]
+    PatchRel8 jJnNoDelCb
+    EmitB1 &H89: EmitModRmBp 2, m_scratchDisp3                  ' [scratch3] = cbDelim
+
+    ' totalBytes = (cElements - 1) * cbDelim (unsigned 32x32->64 mul; overflow >= 2GB -> OOM!)
+    EmitB3 &H83, &HE8, 1                                        ' eax = cElements - 1
+    EmitB1 &HF7: EmitModRmBp 4, m_scratchDisp3                  ' mul dword [bp + scratch3] -> edx:eax
+    EmitB2 &H85, &HD2
+    Dim pJnzJnOom1 As Long: pJnzJnOom1 = EmitJcc32(&H85)
+    EmitB2 &H85, &HC0
+    Dim pJsJnOom2 As Long: pJsJnOom2 = EmitJcc32(&H88)
+    EmitB1 &H89: EmitModRmBp 0, m_scratchDisp1                  ' [scratch1] = totalBytes
+
+    ' Pass 1: sum [elem[i] - 4] across i = 0 .. cElements - 1
+    EmitLoadBpToReg pSaDisp, tyPtr, 2, True
+    EmitPtrOp3 &H8B, &H52, saOffPv                              ' rdx/edx = pvData
+    EmitB2 &H31, &HC9                                           ' ecx = 0 (i)
+    Dim posJnP1 As Long: posJnP1 = m_pos
+    EmitB1 &H3B: EmitModRmBp 1, idxJoinDisp                     ' cmp ecx, cElements
+    Dim pJaeJnP1Done As Long: pJaeJnP1Done = EmitJcc32(&H83)
+    Dim pJcJnOom3 As Long, pJsJnOom4 As Long
+    If m_isX64 Then
+        EmitB4 &H4C, &H8B, &H4, &HCA                            ' mov r8, [rdx + rcx*8]
+        EmitB3 &H4D, &H85, &HC0                                 ' test r8, r8
+        Dim jJnP1Null64 As Long: jJnP1Null64 = EmitJcc8(&H74)
+        EmitB4 &H41, &H3, &H40, &HFC                            ' add eax, [r8 - 4]
+        pJcJnOom3 = EmitJcc32(&H82)
+        EmitB2 &H85, &HC0
+        pJsJnOom4 = EmitJcc32(&H88)
+        PatchRel8 jJnP1Null64
+    Else
+        EmitB3 &H8B, &H4, &H8A                                  ' mov eax, [edx + ecx*4]
+        EmitB2 &H85, &HC0
+        Dim jJnP1Null32 As Long: jJnP1Null32 = EmitJcc8(&H74)
+        EmitB3 &H8B, &H40, &HFC                                 ' mov eax, [eax - 4]
+        EmitB1 &H1: EmitModRmBp 0, m_scratchDisp1               ' add [ebp + scratch1], eax
+        pJcJnOom3 = EmitJcc32(&H82)
+        pJsJnOom4 = EmitJcc32(&H88)
+        PatchRel8 jJnP1Null32
+    End If
+    EmitB3 &H83, &HC1, 1                                        ' i += 1
+    EmitJmpKnown posJnP1
+    PatchRel32 pJaeJnP1Done
+    If m_isX64 Then EmitB1 &H89: EmitModRmBp 0, m_scratchDisp1  ' [scratch1] = totalBytes
+
+    ' Single SysAllocStringByteLen(0, totalBytes) allocation
+    Call ClearCallArgs: AddCallArgImm 0: AddCallArgBpVal32 m_scratchDisp1: EmitCallNativeArgs pAllocByte
+    EmitPtrOp2 &H85, &HC0
+    Dim pJzJnOom5 As Long: pJzJnOom5 = EmitJcc32(&H84)
+    EmitStoreTosToBp accBstrDisp, tyPtr, True                   ' [accBstrDisp] = result BSTR
+    EmitStoreTosToBp m_scratchDisp2, tyPtr, True                ' [scratch2] = curDst cursor
+
+    ' Pass 2: linear copy of delBstr (i > 0) + elem[i] into curDst (reuse elemVtDisp as i)
+    EmitB1 &HC7: EmitModRmBp 0, elemVtDisp: EmitI32 0
+    Dim posJnP2 As Long: posJnP2 = m_pos
+    EmitB1 &H8B: EmitModRmBp 1, elemVtDisp                      ' ecx = i
+    EmitB1 &H3B: EmitModRmBp 1, idxJoinDisp                     ' cmp ecx, cElements
+    Dim pJaeJnFastDone As Long: pJaeJnFastDone = EmitJcc32(&H83)
+
+    ' If i > 0 and cbDelim > 0: copy delimiter and advance curDst
+    EmitB2 &H85, &HC9
+    Dim pJnP2NoDel1 As Long: pJnP2NoDel1 = EmitJcc32(&H84)
+    EmitB1 &H8B: EmitModRmBp 2, m_scratchDisp3                  ' edx = cbDelim
+    EmitB2 &H85, &HD2
+    Dim pJnP2NoDel2 As Long: pJnP2NoDel2 = EmitJcc32(&H84)
+    EmitPtrMovFromBp 0, m_scratchDisp2                          ' rax/eax = curDst
+    If m_isX64 Then
+        EmitHex "4C 8D 04 10"                                   ' lea r8, [rax + rdx] (rdx zero-extended)
+        EmitB2 &H4C, &H89: EmitModRmBp 0, m_scratchDisp2        ' [scratch2] = curDst + cbDelim
+    Else
+        EmitB1 &H1: EmitModRmBp 2, m_scratchDisp2               ' add [ebp + scratch2], edx
+    End If
+    EmitLoadBpToReg delBstrDisp, tyPtr, 1, True                 ' rcx/ecx = delBstr
+    EmitCopyBytesVolatile
+    PatchRel32 pJnP2NoDel1
+    PatchRel32 pJnP2NoDel2
+
+    ' Copy elem[i] if non-null and cbElem > 0, advancing curDst
+    EmitLoadBpToReg pSaDisp, tyPtr, 2, True
+    EmitPtrOp3 &H8B, &H52, saOffPv
+    EmitB1 &H8B: EmitModRmBp 1, elemVtDisp                      ' ecx = i
+    If m_isX64 Then
+        EmitB4 &H48, &H8B, &HC, &HCA                            ' mov rcx, [rdx + rcx*8]
+    Else
+        EmitB3 &H8B, &HC, &H8A                                  ' mov ecx, [edx + ecx*4]
+    End If
+    EmitPtrOp2 &H85, &HC9
+    Dim pJnP2NoEl1 As Long: pJnP2NoEl1 = EmitJcc32(&H84)
+    EmitB3 &H8B, &H51, &HFC                                     ' edx = [pElem - 4]
+    EmitB2 &H85, &HD2
+    Dim pJnP2NoEl2 As Long: pJnP2NoEl2 = EmitJcc32(&H84)
+    EmitPtrMovFromBp 0, m_scratchDisp2                          ' rax/eax = curDst
+    If m_isX64 Then
+        EmitHex "4C 8D 04 10"
+        EmitB2 &H4C, &H89: EmitModRmBp 0, m_scratchDisp2
+    Else
+        EmitB1 &H1: EmitModRmBp 2, m_scratchDisp2
+    End If
+    EmitCopyBytesVolatile
+    PatchRel32 pJnP2NoEl1
+    PatchRel32 pJnP2NoEl2
+
+    EmitB1 &H83: EmitModRmBp 0, elemVtDisp: EmitB1 1            ' i += 1
+    EmitJmpKnown posJnP2
+
+    ' Cold OOM exit for O(N) fast path
+    PatchRel32 pJnzJnOom1: PatchRel32 pJsJnOom2: PatchRel32 pJcJnOom3: PatchRel32 pJsJnOom4: PatchRel32 pJzJnOom5
+    EmitFreeBstrAtBpDisp delBstrDisp
+    EmitB1 &HB8: EmitI32 HR_ERR_OUT_OF_MEM
+    EmitJmpFixup fkLeaveRetWithHr
+
+    ' Slow path for VT_VARIANT (12) 1D arrays
+    PatchRel32 pJneJnSlow
     ' Loop idx = 0 .. cElements - 1: append delBstr (when idx > 0) + elem[idx]!
     EmitB1 &HC7: EmitModRmBp 0, idxJoinDisp: EmitI32 0
     Dim posJoinLoop As Long: posJoinLoop = m_pos
@@ -54657,6 +56017,7 @@ Private Function EmitJoinBstrOp() As Boolean
 
     PatchRel32 pJzJnDoneEmpty
     PatchRel32 pJzJnZeroElems
+    PatchRel32 pJaeJnFastDone
     PatchRel32 pJaeJoinDone
 
     EmitFreeBstrAtBpDisp delBstrDisp
@@ -54695,20 +56056,19 @@ Private Sub EmitComReleaseInRcx()
     PatchRel32 pJz
 End Sub
 
-' Assigns COM pointer in RAX/EAX into IUnknown** slot at RCX/ECX (AddRef new first when doAddRef=True, Release old)
+' Assigns COM pointer in RAX/EAX into IUnknown** slot at RCX/ECX (AddRef new, write *slot=newPtr BEFORE Release old for Class_Terminate safety!)
 Private Sub EmitAssignObjAtSlotPtr(ByVal doAddRef As Boolean)
     EmitPtrMovToBp 1, m_scratchDisp2
     EmitPtrMovToBp 0, m_scratchDisp1
     If doAddRef Then
-    EmitPtrOp2 &H89, &HC1
-    EmitComAddRefInRcx
+        EmitPtrOp2 &H89, &HC1
+        EmitComAddRefInRcx
     End If
-    EmitPtrMovFromBp 1, m_scratchDisp2
-    EmitPtrOp2 &H8B, &H9
+    EmitPtrMovFromBp 2, m_scratchDisp2                          ' rdx/edx = ppSlot
+    EmitPtrOp2 &H8B, &HA                                        ' rcx/ecx = oldPtr (*ppSlot)
+    EmitPtrMovFromBp 0, m_scratchDisp1                          ' rax/eax = newPtr
+    EmitPtrOp2 &H89, &H2                                        ' *ppSlot = newPtr BEFORE releasing oldPtr!
     EmitComReleaseInRcx
-    EmitPtrMovFromBp 1, m_scratchDisp2
-    EmitPtrMovFromBp 0, m_scratchDisp1
-    EmitPtrOp2 &H89, &H1
 End Sub
 
 Private Sub EmitLocalObjStoreOp(ByVal vbeLocalOff As Long, ByVal doAddRef As Boolean)
@@ -54977,35 +56337,28 @@ Private Sub EmitFreeForEachSlotDisp(ByVal feDisp As Long)
 End Sub
 
 ' Fetches next SAFEARRAY element from feDisp into VARIANT* stored at [bp + elemPtrDisp].
+' Uses hoisted curPtr (feDisp+16), remElems (feDisp+24), cbElements (feDisp+28): zero pSA reload or imul!
 ' Jumps via outFetchedJump if an element was fetched; falls through (with feDisp.mode = 0) when exhausted!
 Private Function EmitFetchNextForEachSAElem(ByVal feDisp As Long, _
                                             ByVal elemPtrDisp As Long, _
                                             ByRef outFetchedJump As Long) As Boolean
-    Dim saOffPv As Byte: saOffPv = m_abi.offSaPv
-    EmitB1 &H8B: EmitModRmBp 0, feDisp + 16                     ' eax = curIdx
-    EmitB1 &H3B: EmitModRmBp 0, feDisp + 20                     ' cmp curIdx, totalElems
-    Dim pJbHasElem As Long: pJbHasElem = EmitJcc32(&H82)
+    EmitB1 &H8B: EmitModRmBp 0, feDisp + 24                     ' eax = remElems
+    EmitB2 &H85, &HC0
+    Dim pJnzHasElem As Long: pJnzHasElem = EmitJcc32(&H85)
     ' Exhausted
     EmitFreeForEachSlotDisp feDisp
     Dim pJmpExhausted As Long: pJmpExhausted = EmitJmp32()
 
-    PatchRel32 pJbHasElem
-    EmitB3 &H83, &HC0, 1
-    EmitB1 &H89: EmitModRmBp 0, feDisp + 16                     ' curIdx + 1
-    EmitB3 &H83, &HE8, 1                                        ' eax = curIdx
-    EmitB1 &H89: EmitModRmBp 0, m_scratchDisp3                  ' [scratch3] = curIdx
+    PatchRel32 pJnzHasElem
+    EmitB3 &H83, &HE8, 1
+    EmitB1 &H89: EmitModRmBp 0, feDisp + 24                     ' remElems -= 1
 
-    ' Compute pElem = pSA->pvData + curIdx * cbElements -> save in m_scratchDisp3!
-    EmitLoadBpToReg feDisp + 8, tyPtr, 2, False                 ' rdx/edx = pSA
-    EmitB1 &H8B: EmitModRmBp 1, m_scratchDisp3                  ' ecx = curIdx
-    EmitB1 &H8B: EmitModRmBp 0, feDisp + 24                     ' eax = cbElements
-    EmitPtrOp3 &H8B, &H52, saOffPv
-    If m_isX64 Then
-        EmitHex "48 0F AF C8 48 8D 04 0A"
-    Else
-        EmitHex "0F AF C8 8D 04 0A"
-    End If
-    EmitPtrMovToBp 0, m_scratchDisp3
+    ' Load hoisted curPtr into [m_scratchDisp3] and advance curPtr += cbElements!
+    EmitPtrMovFromBp 0, feDisp + 16                             ' rax/eax = curPtr
+    EmitPtrMovToBp 0, m_scratchDisp3                            ' [scratch3] = pElem
+    EmitB1 &H8B: EmitModRmBp 1, feDisp + 28                     ' ecx = cbElements (zero-ext rcx on x64)
+    EmitPtrOp2 &H1, &HC8                                        ' add rax/eax, rcx/ecx
+    EmitPtrMovToBp 0, feDisp + 16                               ' [feDisp+16] = curPtr + cbElements
 
     ' Check elemVt == 12 (VT_VARIANT) -> VariantCopy(elemVarPtr, pElem)
     EmitB1 &H8B: EmitModRmBp 0, feDisp + 4                      ' eax = elemVt
@@ -55055,7 +56408,7 @@ Private Function EmitFetchNextForEachSAElem(ByVal feDisp As Long, _
     ' Scalar 1 / 2 / 4 / 8 byte copy from pElem (RDX) into [elemVarPtr + 8] (RCX)
     EmitLoadBpToReg elemPtrDisp, tyPtr, 1, True
     EmitLoadBpToReg m_scratchDisp3, tyPtr, 2, False
-    EmitB1 &H8B: EmitModRmBp 0, feDisp + 24                     ' cbElements
+    EmitB1 &H8B: EmitModRmBp 0, feDisp + 28                     ' cbElements
     EmitB3 &H83, &HF8, 8
     Dim jbFeNot8 As Long: jbFeNot8 = EmitJcc8(&H72)
     If m_isX64 Then
@@ -55238,6 +56591,10 @@ Private Function EmitForEachInitOp(ByRef m As JITMethodIR, ByRef inst As JITIRIn
         EmitDerefVarByRefVariantInRax
         EmitHex "0F B7 08 F7 C1 00 20 00 00"
         Dim pJzContNotArr As Long: pJzContNotArr = EmitJcc32(&H84)
+        If inst.dataType = tyPtr Then
+            ' For Each obj In varArray raises Error 13 (Type Mismatch) in VBA!
+            EmitJmpFixup fkErrTypeMismatch
+        End If
 
         EmitPtrOp3 &H8B, &H50, 8: EmitHex "F7 C1 00 40 00 00"
         Dim pJzFeVarNoRef As Long: pJzFeVarNoRef = EmitJcc32(&H84)
@@ -55283,11 +56640,12 @@ Private Function EmitForEachInitOp(ByRef m As JITMethodIR, ByRef inst As JITIRIn
         EmitB1 &H89: EmitModRmBp 0, feDisp + 4                  ' elemVt
         EmitPtrMovToBp 2, feDisp + 8
         EmitB3 &HFF, &H42, 8                                    ' inc dword ptr [rdx + 8] (cLocks, Fix 29)
-        EmitB1 &HC7: EmitModRmBp 0, feDisp + 16: EmitI32 0      ' curIdx = 0
+        EmitPtrOp3 &H8B, &H42, m_abi.offSaPv                    ' rax/eax = pSA->pvData
+        EmitPtrMovToBp 0, feDisp + 16                           ' hoisted curPtr = pvData
         EmitB3 &H8B, &H42, 4
-        EmitB1 &H89: EmitModRmBp 0, feDisp + 24                 ' cbElements
+        EmitB1 &H89: EmitModRmBp 0, feDisp + 28                 ' cbElements
 
-        ' Compute totalElems = product(rgsabound[0 .. cDims - 1].cElements)
+        ' Compute totalElems = product(rgsabound[0 .. cDims - 1].cElements) -> remElems at feDisp+24
         Dim saOffBnd As Byte: saOffBnd = m_abi.offSaBnd
         EmitB3 &HF, &HB7, &H12: m_pos = m_pos - 3
         EmitHex "0F B7 02 B9 01 00 00 00"
@@ -55298,7 +56656,7 @@ Private Function EmitForEachInitOp(ByRef m As JITMethodIR, ByRef inst As JITIRIn
         EmitB4 &HF, &HAF, &H4C, &HC2: EmitB1 saOffBnd           ' imul ecx, [rdx + rax*8 + saOffBnd]
         EmitJmpKnown posDimMul
         PatchRel32 pJzDimDone
-        EmitB1 &H89: EmitModRmBp 1, feDisp + 20                 ' totalElems
+        EmitB1 &H89: EmitModRmBp 1, feDisp + 24                 ' remElems = totalElems
 
         If Not EmitFetchNextForEachSAElem(feDisp, elemPtrDisp, pFetchedOk1) Then Exit Function
         PatchRel32 pJzNullSaExit
@@ -55905,10 +57263,20 @@ Private Function EmitLateCallOp(ByRef inst As JITIRInst) As Boolean
             EmitPopAndClearLateArgsCount cArgs
             EmitB1 &HE9: pJmpCollDone = m_pos: EmitI32 0
 
-            ' Fallback to IDispatch (not a VBA.Collection or negative HRESULT -> exact EXCEPINFO error mapping!)
+            ' Short-circuit genuine VBA errors (0x800A****) directly without double-invoking IDispatch;
+            ' fall back to IDispatch on non-0x800A HRESULTs (e.g. DISP_E_TYPEMISMATCH) for exact coercion/EXCEPINFO!
+            If pJsCollErr >= 0 Then
+                PatchRel32 pJsCollErr
+                EmitHex "89 C1 81 E1 00 00 FF FF 81 F9 00 00 0A 80"
+                Dim pJneCollFallback As Long: pJneCollFallback = EmitJcc32(&H85)
+                EmitB1 &H89: EmitModRmBp 0, m_scratchDisp3
+                EmitPopAndClearLateArgsCount cArgs
+                EmitB1 &H8B: EmitModRmBp 0, m_scratchDisp3
+                EmitJmpFixup fkLeaveRetWithHr
+                PatchRel32 pJneCollFallback
+            End If
             Dim posNotColl As Long: posNotColl = m_pos
             PatchRel32 pJneNotColl, posNotColl
-            If pJsCollErr >= 0 Then PatchRel32 pJsCollErr, posNotColl
             EmitPtrMovFromBp 0, m_scratchDisp1
         End If
     End If
@@ -56065,9 +57433,18 @@ Private Function EmitLateCallOp(ByRef inst As JITIRInst) As Boolean
             EmitPopAndClearLateArgsCount cArgs
             EmitB1 &HE9: pJmpDictDone = m_pos: EmitI32 0
 
+            If pJsDictErr >= 0 Then
+                PatchRel32 pJsDictErr
+                EmitHex "89 C1 81 E1 00 00 FF FF 81 F9 00 00 0A 80"
+                Dim pJneDictFallback As Long: pJneDictFallback = EmitJcc32(&H85)
+                EmitB1 &H89: EmitModRmBp 0, m_scratchDisp3
+                EmitPopAndClearLateArgsCount cArgs
+                EmitB1 &H8B: EmitModRmBp 0, m_scratchDisp3
+                EmitJmpFixup fkLeaveRetWithHr
+                PatchRel32 pJneDictFallback
+            End If
             Dim posNotDict As Long: posNotDict = m_pos
             PatchRel32 pJneNotDict, posNotDict
-            If pJsDictErr >= 0 Then PatchRel32 pJsDictErr, posNotDict
             EmitPtrMovFromBp 0, m_scratchDisp1
         End If
     End If
@@ -56092,7 +57469,11 @@ Private Function EmitLateCallOp(ByRef inst As JITIRInst) As Boolean
             End If
             EmitCallNativePtr pRtDual
             EmitB2 &H85, &HC0
-            pJmpWsDone = EmitJcc32(&H85)                        ' jnz .dual_done (handled directly via VTable!)
+            pJmpWsDone = EmitJcc32(&H8F)                        ' jg .dual_done (eax == 1: handled directly via VTable!)
+            Dim pJnsDualMiss As Long: pJnsDualMiss = EmitJcc32(&H89) ' jns .miss (eax == 0: fall back to IDispatch!)
+            ' eax < 0: direct VTable HRESULT error -> map directly without double-invoking IDispatch!
+            EmitMapOleVarHr
+            PatchRel32 pJnsDualMiss
         End If
     End If
 
@@ -58691,7 +60072,7 @@ End Function
 ' Pops cArgs items from the main virtual eval stack (TOS -> slot 0, ..., deepest -> slot cArgs-1)
 ' into m_lateArgVarsDisp[0..cArgs-1] as non-owning VARIANTs (ready for DISPPARAMS.rgvarg)!
 Private Function EmitPopArgsToLateSlots(ByVal cArgs As Long) As Boolean
-    If m_vsp < cArgs Or cArgs > 32 Then Exit Function
+    If m_vsp < cArgs Or cArgs > 32 Or (m_lateArgSlotCount > 0 And cArgs > m_lateArgSlotCount) Then Exit Function
     Dim cbVar As Long: cbVar = m_abi.cbVar
     Dim k As Long
     For k = 0 To cArgs - 1
@@ -58711,6 +60092,8 @@ Private Function EmitPopArgsToLateSlots(ByVal cArgs As Long) As Boolean
                 EmitB1 &HC7: EmitModRmBp 0, slotDisp + 12: EmitI32 0
             End If
         ElseIf tk = tyVariant Then
+            EmitPtrOp2 &H85, &HC0
+            EmitJccFixup &H84, fkErrTypeMismatch
             If m_isX64 Then
                 EmitB3 &H48, &H8B, &H10                         ' rdx = [rax+0]
                 EmitB2 &H48, &H89: EmitModRmBp 2, slotDisp
@@ -59176,6 +60559,7 @@ Private Function EmitAnsiToStrOp() As Boolean
     EmitCallNativePtr pM2W
     PatchRel32 pJzOom
     EmitPtrMovFromBp 0, m_varScratchDisp
+    EmitB2 &H66, &HC7: EmitModRmBp 0, m_varScratchDisp: EmitI16 0
     EmitPtrMovToBp 0, m_scratchDisp2
     PatchRel32 pJmpSwap
     EmitPtrMovFromBp 0, m_scratchDisp1                          ' rax/eax = ppUni
@@ -59208,6 +60592,8 @@ Private Sub EmitSaveLastDllErrOp(ByRef inst As JITIRInst)
             Dim pJzErr64 As Long: pJzErr64 = EmitJcc32(&H84)
             EmitB1 &H8B: EmitModRmBp 1, m_scratchDisp1
             EmitB2 &H89, &H88: EmitI32 offLastDll
+            EmitB3 &H48, &H89, &HC1                             ' mov rcx, rax (Release rtcErrObj ref!)
+            EmitComReleaseInRcx
             PatchRel32 pJzErr64
         Else
             EmitCallAbs32 fn32OrDefault(MemLong(VarPtr(pGetLast)))
@@ -59217,6 +60603,8 @@ Private Sub EmitSaveLastDllErrOp(ByRef inst As JITIRInst)
             Dim pJzErr32 As Long: pJzErr32 = EmitJcc32(&H84)
             EmitB1 &H8B: EmitModRmBp 1, m_scratchDisp1
             EmitB2 &H89, &H88: EmitI32 offLastDll
+            EmitB2 &H89, &HC1                                   ' mov ecx, eax (Release rtcErrObj ref!)
+            EmitComReleaseInRcx
             PatchRel32 pJzErr32
         End If
     ElseIf inst.targetAddr <> 0 And pSetLast <> 0 Then
@@ -59870,11 +61258,31 @@ Private Function EmitVarDefaultGetOp(ByRef inst As JITIRInst) As Boolean
         EmitB2 &HF, &HBF: EmitModRmBp 0, srcIdxSlot + 8         ' movsx eax, word [bp + srcIdxSlot + 8]
         Dim pIdxOk2 As Long: pIdxOk2 = EmitJmp32()
         PatchRel8 jNotIdxI2
+        EmitB1 &H3D: EmitI32 &H4003&                            ' VT_BYREF | VT_I4?
+        Dim jNotIdxBrI4 As Long: jNotIdxBrI4 = EmitJcc8(&H75)
+        EmitPtrMovFromBp 0, srcIdxSlot + 8
+        EmitPtrOp2 &H85, &HC0
+        Dim jBrI4Null As Long: jBrI4Null = EmitJcc8(&H74)
+        EmitB2 &H8B, &H0                                        ' mov eax, [rax/eax]
+        Dim pIdxOk3 As Long: pIdxOk3 = EmitJmp32()
+        PatchRel8 jNotIdxBrI4
+        EmitB1 &H3D: EmitI32 &H4002&                            ' VT_BYREF | VT_I2?
+        Dim jNotIdxBrI2 As Long: jNotIdxBrI2 = EmitJcc8(&H75)
+        EmitPtrMovFromBp 0, srcIdxSlot + 8
+        EmitPtrOp2 &H85, &HC0
+        Dim jBrI2Null As Long: jBrI2Null = EmitJcc8(&H74)
+        EmitB3 &HF, &HBF, &H0                                   ' movsx eax, word [rax/eax]
+        Dim pIdxOk4 As Long: pIdxOk4 = EmitJmp32()
+        PatchRel8 jBrI4Null
+        PatchRel8 jBrI2Null
+        PatchRel8 jNotIdxBrI2
         EmitPtrLeaBp 2, srcIdxSlot
         EmitCallVariantChangeTypeFromRdx m_varScratchDisp, 3    ' VT_I4
         EmitB1 &H8B: EmitModRmBp 0, m_varScratchDisp + 8
         PatchRel32 pIdxOk1
         PatchRel32 pIdxOk2
+        PatchRel32 pIdxOk3
+        PatchRel32 pIdxOk4
         EmitB1 &H89: EmitModRmBp 0, m_reDimSabDisp + (idxD * 4)
     Next idxD
 
@@ -59967,6 +61375,7 @@ Private Function EmitVarDefaultGetOp(ByRef inst As JITIRInst) As Boolean
     EmitCallNativePtr pPtrOfIdx
     EmitB2 &H85, &HC0
     Dim pJnsPtrOk As Long: pJnsPtrOk = EmitJcc32(&H89)
+    EmitB2 &H66, &HC7: EmitModRmBp 0, m_varScratchDisp: EmitI16 0
     EmitB1 &H3D: EmitI32 &H8002000B                             ' DISP_E_BADINDEX
     EmitJccFixup &H84, fkErrSubscript
     EmitMapOleVarHr
@@ -59978,10 +61387,10 @@ Private Function EmitVarDefaultGetOp(ByRef inst As JITIRInst) As Boolean
         EmitB1 &HFF: EmitModRmBp 6, m_varScratchDisp
         EmitB1 &H8D: EmitModRmBp 0, dstDisp: EmitB1 &H50
     End If
+    EmitB2 &H66, &HC7: EmitModRmBp 0, m_varScratchDisp: EmitI16 0
     EmitCallNativePtr pVarCopy
     EmitB2 &H85, &HC0
     EmitJccFixup &H88, fkLeaveRetWithHr
-    EmitB2 &H66, &HC7: EmitModRmBp 0, m_varScratchDisp: EmitI16 0
     Dim pJmpArrDone1 As Long: pJmpArrDone1 = EmitJmp32()
     End If
 
@@ -60419,15 +61828,16 @@ Private Function EmitVarToByteArrOp(ByVal tmpSaOff As Long) As Boolean
     If m_isX64 Then
         EmitB2 &H48, &H8D: EmitModRmBp 1, m_varScratchDisp
         EmitB2 &H48, &H8B: EmitModRmBp 2, m_scratchDisp3
-        EmitHex "45 31 C0 41 B9 08 00 00 00"
+        EmitHex "41 B8 12 00 00 00 41 B9 08 00 00 00"
     Else
-        EmitB2 &H6A, 8: EmitB2 &H6A, 0
+        EmitB2 &H6A, 8: EmitB2 &H6A, &H12
         EmitB1 &HFF: EmitModRmBp 6, m_scratchDisp3
         EmitB1 &H8D: EmitModRmBp 0, m_varScratchDisp: EmitB1 &H50
     End If
     EmitCallNativePtr pVarChg
     EmitB2 &H85, &HC0
     Dim pJnsChgVba As Long: pJnsChgVba = EmitJcc32(&H89)
+    EmitB2 &H66, &HC7: EmitModRmBp 0, m_varScratchDisp: EmitI16 0
     EmitB1 &HB8: EmitI32 HR_ERR_TYPE_MISMATCH
     EmitJmpFixup fkLeaveRetWithHr
     PatchRel32 pJnsChgVba
@@ -60486,18 +61896,30 @@ Private Sub EmitCmpCyR4Op(ByVal cmpOp As JITOpc)
         EmitB1 &HC7: EmitModRmBp 0, m_scratchDisp2 + 4: EmitI32 &H40C38800
         EmitB3 &HF2, &HF, &H59: EmitModRmBp 1, m_scratchDisp2   ' mulsd xmm1, 10000.0
     End If
-    EmitB4 &H66, &HF, &H2E, &HC1                                ' ucomisd xmm0, xmm1
-    Dim setCc As Byte
+    ' NaN-safe float comparison (ucomisd sets ZF=1, PF=1, CF=1 on NaN!)
     Select Case cmpOp
-        Case irEq: setCc = &H94
-        Case irNe: setCc = &H95
-        Case irLt: setCc = &H92
-        Case irLe: setCc = &H96
-        Case irGt: setCc = &H97
-        Case irGe: setCc = &H93
-        Case Else: setCc = &H97
+        Case irEq
+            EmitB4 &H66, &HF, &H2E, &HC1                        ' ucomisd xmm0, xmm1
+            EmitHex "0F 94 C0 0F 9B C1 20 C8"                   ' sete al; setnp cl; and al, cl
+        Case irNe
+            EmitB4 &H66, &HF, &H2E, &HC1                        ' ucomisd xmm0, xmm1
+            EmitHex "0F 95 C0 0F 9A C1 08 C8"                   ' setne al; setp cl; or al, cl
+        Case irLt
+            EmitB4 &H66, &HF, &H2E, &HC8                        ' ucomisd xmm1, xmm0 (rhs > lhs, NaN->CF=1 -> seta=0)
+            EmitB3 &HF, &H97, &HC0                              ' seta al
+        Case irLe
+            EmitB4 &H66, &HF, &H2E, &HC8                        ' ucomisd xmm1, xmm0 (rhs >= lhs, NaN->CF=1 -> setae=0)
+            EmitB3 &HF, &H93, &HC0                              ' setae al
+        Case irGt
+            EmitB4 &H66, &HF, &H2E, &HC1                        ' ucomisd xmm0, xmm1
+            EmitB3 &HF, &H97, &HC0                              ' seta al
+        Case irGe
+            EmitB4 &H66, &HF, &H2E, &HC1                        ' ucomisd xmm0, xmm1
+            EmitB3 &HF, &H93, &HC0                              ' setae al
+        Case Else
+            EmitB4 &H66, &HF, &H2E, &HC1
+            EmitB3 &HF, &H97, &HC0
     End Select
-    EmitB3 &HF, setCc, &HC0                                     ' setcc al
     EmitHex "0F B6 C0 F7 D8"
     m_vTypes(m_vsp) = tyBool
     m_vsp = m_vsp + 1
@@ -60697,21 +62119,36 @@ Private Function EmitVarInStrOrStrCompOp(ByVal dstVarOff As Long, ByVal isInStr 
 
     EmitFreeLocalVarSlot dstVarOff
 
+    ' Validate start >= 1 (InStr) and compare in {0, 1} BEFORE Null check and BSTR allocation (exact VBA precedence & 0 leaks!)
+    Dim cmpSlot As Long: cmpSlot = IIf(isInStr, base + 3, base + 2)
+    If isInStr Then
+        EmitB1 &H8B: EmitModRmBp 0, EvalSlotDisp(base)
+        EmitB3 &H83, &HF8, 1
+        EmitJccFixup &H8C, fkErrInvalidCall
+    End If
+    EmitB1 &H8B: EmitModRmBp 0, EvalSlotDisp(cmpSlot)
+    EmitB3 &H83, &HF8, 1
+    EmitJccFixup &H87, fkErrInvalidCall
+
     ' Check if v1 or v2 is VT_NULL -> store VT_NULL and jump to done
     Dim pJeNull1 As Long, pJeNull2 As Long
     EmitLoadBpToReg EvalSlotDisp(v1Slot), tyPtr, 0, True
+    EmitPtrOp2 &H85, &HC0
+    EmitJccFixup &H84, fkErrTypeMismatch
     EmitDerefVarByRefVariantInRax
     EmitStoreTosToBp m_scratchDisp1, tyPtr, True
     EmitHex "0F B7 08 81 E1 FF 0F 00 00 83 F9 01"
     EmitB2 &HF, &H84: pJeNull1 = m_pos: EmitI32 0
 
     EmitLoadBpToReg EvalSlotDisp(v2Slot), tyPtr, 0, True
+    EmitPtrOp2 &H85, &HC0
+    EmitJccFixup &H84, fkErrTypeMismatch
     EmitDerefVarByRefVariantInRax
     EmitStoreTosToBp m_scratchDisp2, tyPtr, True
     EmitHex "0F B7 08 81 E1 FF 0F 00 00 83 F9 01"
     EmitB2 &HF, &H84: pJeNull2 = m_pos: EmitI32 0
 
-    ' Coerce v1 -> BSTR (m_scratchDisp1), v2 -> BSTR (m_scratchDisp2) via VariantChangeType
+    ' Coerce v1 -> BSTR (m_scratchDisp1), v2 -> BSTR (m_scratchDisp2) via VariantChangeType (VARIANT_ALPHABOOL|LOCALBOOL = 0x12)
     Dim passS As Long
     For passS = 0 To 1
         Dim srcSc As Long: srcSc = IIf(passS = 0, m_scratchDisp1, m_scratchDisp2)
@@ -60720,15 +62157,16 @@ Private Function EmitVarInStrOrStrCompOp(ByVal dstVarOff As Long, ByVal isInStr 
         If m_isX64 Then
             EmitB2 &H48, &H8D: EmitModRmBp 1, m_varScratchDisp
             EmitB2 &H48, &H8B: EmitModRmBp 2, srcSc
-            EmitHex "45 31 C0 41 B9 08 00 00 00"
+            EmitHex "41 B8 12 00 00 00 41 B9 08 00 00 00"
         Else
-            EmitB2 &H6A, 8: EmitB2 &H6A, 0
+            EmitB2 &H6A, 8: EmitB2 &H6A, &H12
             EmitB1 &HFF: EmitModRmBp 6, srcSc
             EmitB1 &H8D: EmitModRmBp 0, m_varScratchDisp: EmitB1 &H50
         End If
         EmitCallNativePtr pVarChg
         EmitB2 &H85, &HC0
         Dim pJnsOkS As Long: pJnsOkS = EmitJcc32(&H89)
+        EmitB2 &H66, &HC7: EmitModRmBp 0, m_varScratchDisp: EmitI16 0
         If passS = 1 Then
             ' Free already-allocated b1 before error return!
             EmitLoadBpToReg EvalSlotDisp(v1Slot), tyPtr, 1, True
@@ -60739,6 +62177,7 @@ Private Function EmitVarInStrOrStrCompOp(ByVal dstVarOff As Long, ByVal isInStr 
         EmitJmpFixup fkLeaveRetWithHr
         PatchRel32 pJnsOkS
         EmitLoadBpToReg m_varScratchDisp + 8, tyPtr, 0, True
+        EmitB2 &H66, &HC7: EmitModRmBp 0, m_varScratchDisp: EmitI16 0 ' steal BSTR ownership (prevents double-free!)
         EmitStoreTosToBp EvalSlotDisp(dstSl), tyPtr, True
         EmitStoreTosToBp srcSc, tyPtr, True                     ' keep b1/b2 for SysFreeString!
     Next passS
