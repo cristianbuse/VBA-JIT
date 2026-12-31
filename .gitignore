@@ -2,6 +2,9 @@
 *
 !/.gitignore
 !/.gitattributes
+!/.github/
+!/.github/ISSUE_TEMPLATE/
+!/.github/ISSUE_TEMPLATE/bug_report.md
 !/README.md
 !/API.md
 !/src/
