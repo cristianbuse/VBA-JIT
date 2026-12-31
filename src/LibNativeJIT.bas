@@ -1252,6 +1252,14 @@ Private m_frameNumPos(0 To 63) As Long  ' where the frame size stands in emitted
 Private m_frameNumCnt As Long, m_curSibCount As Long
 Private m_curSibRtmis() As LongPtr
 Private m_curSibRetTypes() As JITTypeKind
+Private m_projSibMapKey() As LongPtr, m_projSibMapIdx() As Long, m_projSibMapRet() As JITTypeKind
+Private m_projSibMapCap As Long, m_projSibSlotsBase As LongPtr
+Private m_selfHostDone As Boolean, m_inSelfHost As Boolean
+Private m_selfHostCount As Long, m_selfHostMs As Long
+Private m_leafEmitOrigRtmi(0 To 7) As LongPtr, m_leafEmitOrigEx(0 To 7) As LongPtr
+Private m_leafEmitOrigCnt As Long
+Private m_leafDirectRtmi(0 To 9) As LongPtr, m_leafDirectAddr(0 To 9) As LongPtr
+Private m_leafDirectRet(0 To 9) As JITTypeKind, m_leafDirectCnt As Long
 Private m_scratchDisp1 As Long, m_scratchDisp2 As Long, m_scratchDisp3 As Long
 Private m_lockArrOffs(0 To 31) As Long
 Private m_lockArrDisps(0 To 31) As Long
@@ -3267,7 +3275,7 @@ Public Function CompileProject(Optional ByVal uncheckedMath As Boolean = False, 
         InvalidateReadableCache
         m_projBatchDepth = m_projBatchDepth + 1
         Dim modNames() As String, modCount As Long, pRetTL2 As LongPtr, tiCnt2 As Long
-        If Not EnumerateProjectBasModules(contextObject, modNames, modCount, useLazy, pRetTL2, tiCnt2) Then
+        If Not EnumerateProjectBasModules(contextObject, modNames, modCount, useLazy, pRetTL2, tiCnt2, True) Then
             m_projBatchDepth = m_projBatchDepth - 1
             Exit Function
         End If
@@ -3289,56 +3297,16 @@ Public Function CompileProject(Optional ByVal uncheckedMath As Boolean = False, 
             End If
             If pRetTL2 <> 0 Then ReleaseComObj pRetTL2
         Else
-            If pRetTL2 <> 0 Then ReleaseComObj pRetTL2
-            VTableBeginBatch
-            Dim pass As Long
-            For pass = 1 To 3
-                Dim progress As Boolean: progress = False
-                Dim m As Long
-                For m = 0 To modCount - 1
-                    If InStr(1, excl, "," & LCase$(modNames(m)) & ",", vbBinaryCompare) = 0 Then
-                        Dim cIdx As Long: cIdx = FindValidModuleCacheEntry(modNames(m))
-                        Dim needCompile As Boolean: needCompile = (cIdx < 0)
-                        If cIdx >= 0 And pass > 1 Then
-                            ' Re-compile if an earlier pass left cross-module uncompiled-callee fallbacks
-                            Dim s As Long
-                            For s = 0 To m_cache(cIdx).slotCount - 1
-                                If (Not m_cache(cIdx).slots(s).isCompiled) _
-                                   And InStr(1, m_cache(cIdx).slots(s).statusText, "uncompiled .bas", vbTextCompare) > 0 Then
-                                    RestoreCacheEntry cIdx
-                                    needCompile = True
-                                    Exit For
-                                End If
-                            Next s
-                        End If
-                        If needCompile Then
-                            Dim cnt As Long: cnt = CompileModule(modNames(m), uncheckedMath, contextObject)
-                            If cnt > 0 Then progress = True
-                        End If
-                    End If
-                Next m
-                If Not progress Then Exit For
-            Next pass
-            VTableEndBatch
-
-            Dim k As Long
-            For k = 0 To modCount - 1
-                Dim idxFinal As Long: idxFinal = FindValidModuleCacheEntry(modNames(k))
-                If idxFinal >= 0 Then totalComp = totalComp + m_cache(idxFinal).compiledCount
-            Next k
-
-            ' Eager zero-instantiation .cls & Document auto-compilation by code name (Fixes 9, 10, 12)
-            If includeClasses Or includeDocuments Then
-                Dim clsNames() As String, clsCount As Long
-                If EnumerateProjectClasses(contextObject, clsNames, clsCount, includeClasses, includeDocuments) Then
-                    Dim ci As Long
-                    For ci = 0 To clsCount - 1
-                        If InStr(1, excl, "," & LCase$(clsNames(ci)) & ",", vbBinaryCompare) = 0 Then
-                            totalComp = totalComp + CompileClass(clsNames(ci), uncheckedMath, contextObject)
-                        End If
-                    Next ci
-                End If
+            If (modCount + m_enumClsCount) >= 3 Then
+                TrySelfHostCompilerHotPasses
             End If
+            If modCount > 0 Then
+                totalComp = CompileProjectBasModulesEagerSinglePass(uncheckedMath, contextObject, excl, modNames, modCount, pRetTL2)
+            End If
+            If (includeClasses Or includeDocuments) And m_enumClsCount > 0 Then
+                totalComp = totalComp + CompileProjectClassesEagerFast(uncheckedMath, contextObject, excl, pRetTL2, includeClasses, includeDocuments)
+            End If
+            If pRetTL2 <> 0 Then ReleaseComObj pRetTL2
         End If
 
         m_projBatchDepth = m_projBatchDepth - 1
@@ -3634,11 +3602,11 @@ Private Function CompileInternal(ByVal instance As Object, _
             entry.slots(i).hitCounterPtr = pHitCls
 
             If CompileMethodIR(methods(i), codeBytes, cbCode, prologBytes, frameBytes, _
-                                          uncheckedMath, archAuto, True, gateOff, gateFrameBytes) Then
+                                          uncheckedMath, archAuto, True, gateOff, gateFrameBytes, True) Then
                 cbUnwind = GetLastX64UnwindInfo(unwindBuf)
                 Dim pNative As LongPtr
                 Dim pFakeExHdr As LongPtr: pFakeExHdr = 0
-                pNative = ArenaPublishMethod(methods(i), codeBytes, cbCode, gateOff, _
+                pNative = ArenaPublishMethod(methods(i), m_buf, cbCode, gateOff, _
                                                       prologBytes, frameBytes, gateFrameBytes, _
                                                       pFakeExHdr, unwindBuf, cbUnwind)
                 If pNative <> 0 Then
@@ -3973,6 +3941,491 @@ Private Function CompileModuleInternal(ByVal moduleName As String, _
     StoreCacheEntry entry
     If m_projBatchDepth = 0 Then ClearComResolutionCaches
     CompileModuleInternal = rep
+End Function
+
+Private Sub ProjSibMapBuild(ByRef allMethods() As JITMethodIR, ByVal totalCnt As Long, ByVal pSlots As LongPtr)
+    Dim cap As Long: cap = 256
+    Do While cap < totalCnt * 2
+        cap = cap * 2
+    Loop
+    ReDim m_projSibMapKey(0 To cap - 1)
+    ReDim m_projSibMapIdx(0 To cap - 1)
+    ReDim m_projSibMapRet(0 To cap - 1)
+    Dim mask As Long: mask = cap - 1
+    Dim i As Long, k As LongPtr, idx As Long
+    For i = 0 To totalCnt - 1
+        k = allMethods(i).pRTMI
+        If k <> 0 Then
+            idx = HashPtrMask(k, mask)
+            Do While m_projSibMapKey(idx) <> 0 And m_projSibMapKey(idx) <> k
+                idx = (idx + 1) And mask
+            Loop
+            m_projSibMapKey(idx) = k
+            m_projSibMapIdx(idx) = i
+            m_projSibMapRet(idx) = allMethods(i).retType
+        End If
+    Next i
+    m_projSibMapCap = cap
+    m_projSibSlotsBase = pSlots
+End Sub
+
+Private Function ProjSibMapLookup(ByVal pRtmi As LongPtr, Optional ByRef outRet As JITTypeKind) As Long
+    ProjSibMapLookup = -1
+    If m_projSibMapCap <= 0 Or pRtmi = 0 Then Exit Function
+    Dim mask As Long: mask = m_projSibMapCap - 1
+    Dim idx As Long: idx = HashPtrMask(pRtmi, mask)
+    Do While m_projSibMapKey(idx) <> 0
+        If m_projSibMapKey(idx) = pRtmi Then
+            ProjSibMapLookup = m_projSibMapIdx(idx)
+            outRet = m_projSibMapRet(idx)
+            Exit Function
+        End If
+        idx = (idx + 1) And mask
+    Loop
+End Function
+
+Private Sub ProjSibMapClear()
+    m_projSibMapCap = 0
+    m_projSibSlotsBase = 0
+    Erase m_projSibMapKey
+    Erase m_projSibMapIdx
+    Erase m_projSibMapRet
+End Sub
+
+Private Function CompileProjectBasModulesEagerSinglePass(ByVal uncheckedMath As Boolean, _
+                                                         ByVal contextObject As Object, _
+                                                         ByVal excl As String, _
+                                                         ByRef modNames() As String, _
+                                                         ByVal modCount As Long, _
+                                                         ByVal pTLib As LongPtr) As Long
+    If modCount <= 0 Then Exit Function
+    If Not EnsureArenaInitialized() Then Exit Function
+    If Not EnsureCalibrated() Then Exit Function
+
+    Dim alreadyComp As Long: alreadyComp = 0
+    Dim bNames() As String: ReDim bNames(0 To modCount - 1)
+    Dim bKeys() As LongPtr: ReDim bKeys(0 To modCount - 1)
+    Dim bTIs() As LongPtr: ReDim bTIs(0 To modCount - 1)
+    Dim bFirst() As Long: ReDim bFirst(0 To modCount - 1)
+    Dim bCnt() As Long: ReDim bCnt(0 To modCount - 1)
+    Dim bModCount As Long: bModCount = 0
+
+    Dim allMethods() As JITMethodIR
+    Dim allCap As Long: allCap = 0
+    Dim totalProcs As Long: totalProcs = 0
+
+    ' Stage 1: Read signatures & RTMIs for all target .bas modules in one TypeLib pass
+    Dim m As Long, j As Long
+    For m = 0 To modCount - 1
+        If InStr(1, excl, "," & LCase$(modNames(m)) & ",", vbBinaryCompare) = 0 Then
+            DisarmLazyModuleByName modNames(m)
+            Dim cIdxEx As Long: cIdxEx = FindValidModuleCacheEntry(modNames(m))
+            Dim skipMod As Boolean: skipMod = False
+            If cIdxEx >= 0 Then
+                If m_cache(cIdxEx).uncheckedMath = uncheckedMath And (Not m_cache(cIdxEx).isPartialLazy) Then
+                    alreadyComp = alreadyComp + m_cache(cIdxEx).compiledCount
+                    skipMod = True
+                Else
+                    RestoreCacheEntry cIdxEx
+                End If
+            End If
+            If Not skipMod Then
+                Dim modMeths() As JITMethodIR, modCnt As Long, modKey As LongPtr, pModTI As LongPtr
+                modCnt = 0: modKey = 0: pModTI = 0
+                If ReadBasModuleSignatures(modNames(m), contextObject, modMeths, modCnt, True, modKey, _
+                                           Empty, Empty, 0, True, pModTI, 0, m_enumBasModIdx(m), pTLib) Then
+                    If m_pSelfModCtx <> 0 And modKey = m_pSelfModCtx Then
+                        If pModTI <> 0 Then ReleaseComObj pModTI
+                    ElseIf modCnt > 0 Then
+                        If totalProcs + modCnt > allCap Then
+                            Dim newCap As Long: newCap = IIf(allCap < 256, 256, allCap * 2)
+                            Do While newCap < totalProcs + modCnt
+                                newCap = newCap * 2
+                            Loop
+                            ReDim Preserve allMethods(0 To newCap - 1)
+                            allCap = newCap
+                        End If
+                        bNames(bModCount) = modNames(m)
+                        bKeys(bModCount) = modKey
+                        bTIs(bModCount) = pModTI
+                        bFirst(bModCount) = totalProcs
+                        bCnt(bModCount) = modCnt
+                        bModCount = bModCount + 1
+                        For j = 0 To modCnt - 1
+                            allMethods(totalProcs + j) = modMeths(j)
+                        Next j
+                        totalProcs = totalProcs + modCnt
+                    Else
+                        If pModTI <> 0 Then ReleaseComObj pModTI
+                    End If
+                End If
+            End If
+        End If
+    Next m
+
+    If totalProcs <= 0 Then
+        CompileProjectBasModulesEagerSinglePass = alreadyComp
+        Exit Function
+    End If
+
+    ' Stage 2: Allocate one project-wide .bas indirect-call slot table + O(1) RTMI hash map
+    Dim pProjSlots As LongPtr: pProjSlots = ArenaAllocMetaBlock(totalProcs * PTR_SIZE)
+    If pProjSlots = 0 Then
+        For m = 0 To bModCount - 1
+            If bTIs(m) <> 0 Then ReleaseComObj bTIs(m)
+        Next m
+        CompileProjectBasModulesEagerSinglePass = alreadyComp
+        Exit Function
+    End If
+
+    ProjSibMapBuild allMethods, totalProcs, pProjSlots
+
+    ' Stage 3: Single decode pass across all .bas modules (resolves all cross-module calls in Pass 1!)
+    Dim emptyRtmis() As LongPtr
+    Dim bi As Long, i As Long
+    For bi = 0 To bModCount - 1
+        Dim f0 As Long: f0 = bFirst(bi)
+        Dim cntM As Long: cntM = bCnt(bi)
+        Dim pCurTI As LongPtr: pCurTI = bTIs(bi)
+        For i = f0 To f0 + cntM - 1
+            If allMethods(i).isEligible Then
+                DecodeMethodToIR allMethods(i), 0, 0, Empty, Empty, 0, Empty, emptyRtmis, 0, pProjSlots, pCurTI
+            End If
+        Next i
+
+        Dim pGlobBlk As LongPtr: pGlobBlk = GetBasModuleGlobalsBase(allMethods(f0).pBasModCtx)
+        If pGlobBlk = 0 Then
+            For i = f0 To f0 + cntM - 1
+                If allMethods(i).isEligible And allMethods(i).usesBasGlobals Then
+                    pGlobBlk = EnsureColdBasModuleGlobals(allMethods(f0).pBasModCtx, allMethods, cntM, f0)
+                    Exit For
+                End If
+            Next i
+        End If
+        For i = f0 To f0 + cntM - 1
+            If allMethods(i).isEligible And allMethods(i).usesBasGlobals Then
+                If pGlobBlk = 0 Then pGlobBlk = GetBasModuleGlobalsBase(allMethods(i).pBasModCtx)
+                If pGlobBlk = 0 Then pGlobBlk = EnsureColdBasModuleGlobals(allMethods(i).pBasModCtx, allMethods, cntM, f0)
+                Dim stChk As Long
+                For stChk = 0 To allMethods(i).instCount - 1
+                    If allMethods(i).insts(stChk).op = irRfLdOff _
+                       And allMethods(i).insts(stChk).dataType = tyPtr Then
+                        If allMethods(i).insts(stChk).srcType = tyVoid _
+                           And allMethods(i).insts(stChk).arg1 = 0 Then
+                            If pGlobBlk = 0 Then
+                                allMethods(i).isEligible = False
+                                allMethods(i).fallbackReason = "Module globals block pending first VBE init"
+                                Exit For
+                            End If
+                        ElseIf allMethods(i).insts(stChk).srcType = tyI2 _
+                               And allMethods(i).insts(stChk).arg1 = 0 Then
+                            Dim pLiveStat As LongPtr: pLiveStat = 0
+                            If pGlobBlk <> 0 Then pLiveStat = ResolveBasStaticDataPtr(pGlobBlk, allMethods(i).insts(stChk).arg2)
+                            If pLiveStat = 0 Then
+                                If AllocColdStaticBlockForModuleSlot(allMethods, cntM, allMethods(i).insts(stChk).arg2, f0) = 0 Then
+                                    allMethods(i).isEligible = False
+                                    allMethods(i).fallbackReason = "Procedure Static block pending first VBE init"
+                                    Exit For
+                                End If
+                            End If
+                        End If
+                    End If
+                Next stChk
+            End If
+        Next i
+
+        If pCurTI <> 0 Then ReleaseComObj pCurTI: bTIs(bi) = 0
+    Next bi
+    ProjSibMapClear
+
+    ' Stage 4: Pre-codegen transitive fallback & callsVba propagation (zero wasted compiles)
+    Dim changed As Boolean: changed = True
+    Do While changed
+        changed = False
+        For i = 0 To totalProcs - 1
+            If allMethods(i).isEligible And (Not allMethods(i).hasBreakpoint) Then
+                If allMethods(i).hasLocalOnError And allMethods(i).callsVba Then
+                    allMethods(i).isEligible = False
+                    allMethods(i).fallbackReason = "On Error in a procedure that reaches uncompiled .bas code"
+                    changed = True
+                Else
+                    Dim k As Long
+                    For k = 0 To allMethods(i).instCount - 1
+                        If allMethods(i).insts(k).op = irCallBasProc And allMethods(i).insts(k).srcType = tyPtr Then
+                            Dim cIdx As Long: cIdx = allMethods(i).insts(k).valBits64Lo
+                            If cIdx >= 0 And cIdx < totalProcs Then
+                                If (Not allMethods(cIdx).isEligible) Or allMethods(cIdx).hasBreakpoint Then
+                                    If allMethods(cIdx).pOrigStub <> 0 Then
+                                        allMethods(i).insts(k).op = irCallDeclare
+                                        allMethods(i).insts(k).srcType = tyVoid
+                                        allMethods(i).insts(k).targetAddr = allMethods(cIdx).pOrigStub
+                                        If Not allMethods(i).callsVba Then
+                                            allMethods(i).callsVba = True
+                                            changed = True
+                                        End If
+                                    Else
+                                        allMethods(i).isEligible = False
+                                        allMethods(i).fallbackReason = "Callee '" & allMethods(cIdx).methodName & "' fell back to VBE7"
+                                        changed = True
+                                        Exit For
+                                    End If
+                                ElseIf allMethods(cIdx).callsVba And (Not allMethods(i).callsVba) Then
+                                    allMethods(i).callsVba = True
+                                    changed = True
+                                End If
+                            End If
+                        End If
+                    Next k
+                End If
+            End If
+        Next i
+    Loop
+
+    ' Stage 5: Cross-module & sibling small .bas leaf inlining + invariant ByRef scalar hoisting
+    For i = 0 To totalProcs - 1
+        If allMethods(i).isEligible And (Not allMethods(i).hasBreakpoint) Then
+            TryInlineSiblingAndCrossLeafCalls allMethods(i), allMethods, totalProcs
+            TryHoistInvariantByRefScalars allMethods(i)
+        End If
+    Next i
+
+    ' Stage 6: Single batched W^X compile & publish pass across all .bas modules
+    Dim pNatives() As LongPtr: ReDim pNatives(0 To totalProcs - 1)
+    Dim pGates() As LongPtr:   ReDim pGates(0 To totalProcs - 1)
+    Dim pFakeExs() As LongPtr: ReDim pFakeExs(0 To totalProcs - 1)
+    Dim bodySizes() As Long:   ReDim bodySizes(0 To totalProcs - 1)
+    Dim hitPtrs() As LongPtr:  ReDim hitPtrs(0 To totalProcs - 1)
+    Dim statTxt() As String:   ReDim statTxt(0 To totalProcs - 1)
+
+    ArenaBeginBatch
+    For i = 0 To totalProcs - 1
+        If allMethods(i).isEligible And (Not allMethods(i).hasBreakpoint) Then
+            Dim codeBytes() As Byte, cbCode As Long, prologBytes As Long, frameBytes As Long
+            Dim gateOff As Long, gateFrameBytes As Long
+            Dim unwindBuf() As Byte, cbUnwind As Long: cbUnwind = 0
+            Dim pHitBas As LongPtr: pHitBas = ArenaAllocHitCounter()
+            allMethods(i).hitCounterPtr = pHitBas
+            hitPtrs(i) = pHitBas
+            If CompileMethodIR(allMethods(i), codeBytes, cbCode, prologBytes, frameBytes, _
+                               uncheckedMath, archAuto, True, gateOff, gateFrameBytes, True) Then
+                cbUnwind = GetLastX64UnwindInfo(unwindBuf)
+                Dim pFakeEx As LongPtr: pFakeEx = 0
+                Dim pNat As LongPtr
+                pNat = ArenaPublishMethod(allMethods(i), m_buf, cbCode, gateOff, _
+                                          prologBytes, frameBytes, gateFrameBytes, _
+                                          pFakeEx, unwindBuf, cbUnwind)
+                If pNat <> 0 And pFakeEx <> 0 Then
+                    pNatives(i) = pNat
+                    pGates(i) = UnsignedAdd(pNat, gateOff)
+                    pFakeExs(i) = pFakeEx
+                    If gateOff > 0 Then bodySizes(i) = gateOff Else bodySizes(i) = cbCode
+                    MemLongPtr(UnsignedAdd(pProjSlots, i * PTR_SIZE)) = pNat
+                Else
+                    statTxt(i) = "Fallback: W^X Arena allocation failed"
+                End If
+            Else
+                statTxt(i) = FormatCgFallbackStatus("Backend unsupported construct")
+            End If
+        Else
+            statTxt(i) = "Fallback: " & allMethods(i).fallbackReason
+        End If
+    Next i
+
+    ' Targeted per-procedure fixpoint ONLY if a callee failed inside CompileMethodIR
+    changed = True
+    Do While changed
+        changed = False
+        For i = 0 To totalProcs - 1
+            If pNatives(i) <> 0 Then
+                Dim needRec As Boolean: needRec = False
+                Dim badCallee As Boolean: badCallee = False
+                Dim badNm As String: badNm = ""
+                For k = 0 To allMethods(i).instCount - 1
+                    If allMethods(i).insts(k).op = irCallBasProc And allMethods(i).insts(k).srcType = tyPtr Then
+                        cIdx = allMethods(i).insts(k).valBits64Lo
+                        If cIdx >= 0 And cIdx < totalProcs Then
+                            If pNatives(cIdx) = 0 Then
+                                If allMethods(cIdx).pOrigStub <> 0 Then
+                                    allMethods(i).insts(k).op = irCallDeclare
+                                    allMethods(i).insts(k).srcType = tyVoid
+                                    allMethods(i).insts(k).targetAddr = allMethods(cIdx).pOrigStub
+                                    allMethods(i).callsVba = True
+                                    needRec = True
+                                Else
+                                    badCallee = True
+                                    badNm = allMethods(cIdx).methodName
+                                    Exit For
+                                End If
+                            ElseIf allMethods(cIdx).callsVba And (Not allMethods(i).callsVba) Then
+                                allMethods(i).callsVba = True
+                                changed = True
+                                If allMethods(i).hasLocalOnError Then needRec = True
+                            End If
+                        End If
+                    End If
+                Next k
+                If badCallee Then
+                    pNatives(i) = 0: pFakeExs(i) = 0
+                    MemLongPtr(UnsignedAdd(pProjSlots, i * PTR_SIZE)) = 0
+                    statTxt(i) = "Fallback: Callee '" & badNm & "' did not compile"
+                    changed = True
+                ElseIf needRec Then
+                    Dim rCode() As Byte, rCb As Long, rPro As Long, rFrm As Long
+                    Dim rGateOff As Long, rGateFrm As Long, rUnw() As Byte, rCbUnw As Long
+                    Dim rFakeEx As LongPtr: rFakeEx = 0
+                    Dim rNat As LongPtr: rNat = 0
+                    If CompileMethodIR(allMethods(i), rCode, rCb, rPro, rFrm, _
+                                       uncheckedMath, archAuto, True, rGateOff, rGateFrm, True) Then
+                        rCbUnw = GetLastX64UnwindInfo(rUnw)
+                        rNat = ArenaPublishMethod(allMethods(i), m_buf, rCb, rGateOff, _
+                                                  rPro, rFrm, rGateFrm, rFakeEx, rUnw, rCbUnw)
+                    End If
+                    If rNat <> 0 And rFakeEx <> 0 Then
+                        pNatives(i) = rNat
+                        pGates(i) = UnsignedAdd(rNat, rGateOff)
+                        pFakeExs(i) = rFakeEx
+                        If rGateOff > 0 Then bodySizes(i) = rGateOff Else bodySizes(i) = rCb
+                        MemLongPtr(UnsignedAdd(pProjSlots, i * PTR_SIZE)) = rNat
+                    Else
+                        pNatives(i) = 0: pFakeExs(i) = 0
+                        MemLongPtr(UnsignedAdd(pProjSlots, i * PTR_SIZE)) = 0
+                        statTxt(i) = FormatCgFallbackStatus("Recompile after callee fallback failed")
+                        changed = True
+                    End If
+                End If
+            End If
+        Next i
+    Loop
+    ArenaEndBatch
+
+    ' Stage 7: Single batched RTMI patch + cache store across all .bas modules
+    VTableBeginBatch
+    Dim offExHdr As Long: offExHdr = GetRtmiExHdrOffset()
+    Dim totalComp As Long: totalComp = alreadyComp
+    For bi = 0 To bModCount - 1
+        f0 = bFirst(bi)
+        cntM = bCnt(bi)
+        Dim entry As CachedVTableEntry
+        entry.inUse = True
+        entry.isBasModule = True
+        entry.pVTable = bKeys(bi)
+        entry.typeNameStr = bNames(bi)
+        entry.uncheckedMath = uncheckedMath
+        entry.slotCount = cntM
+        entry.compiledCount = 0
+        entry.fallbackCount = 0
+        ReDim entry.slots(0 To cntM - 1)
+
+        For j = 0 To cntM - 1
+            i = f0 + j
+            With entry.slots(j)
+                .methodName = allMethods(i).methodName
+                .slotIndex = allMethods(i).slotIndex
+                .oVft = allMethods(i).oVft
+                .origStub = allMethods(i).pOrigStub
+                .pRTMI = allMethods(i).pRTMI
+                .origExHdr = allMethods(i).pExHdr
+                .isFriendOrPrivate = True
+                .hasBreakpoint = allMethods(i).hasBreakpoint
+                .hasRetType = True
+                .retType = allMethods(i).retType
+                .hitCounterPtr = hitPtrs(i)
+                .statusText = statTxt(i)
+            End With
+            If pNatives(i) <> 0 And allMethods(i).pRTMI <> 0 And allMethods(i).pExHdr <> 0 Then
+                If PatchVTableSlot(allMethods(i).pRTMI, offExHdr, pFakeExs(i), allMethods(i).pExHdr) Then
+                    entry.slots(j).fakeExHdr = pFakeExs(i)
+                    entry.slots(j).isCompiled = True
+                    entry.slots(j).callsVba = allMethods(i).callsVba
+                    entry.slots(j).nativeAddr = pNatives(i)
+                    entry.slots(j).vbeGateAddr = pGates(i)
+                    entry.slots(j).nativeSize = bodySizes(i)
+                    If IsEligibleLeafForInline(allMethods(i)) Then
+                        entry.slots(j).hasLeafIR = True
+                        entry.slots(j).leafIR = allMethods(i)
+                    End If
+                    entry.slots(j).statusText = "JIT Compiled (" & bodySizes(i) & " bytes" & IIf(uncheckedMath, ", WrappingMath", "") & ")"
+                    entry.compiledCount = entry.compiledCount + 1
+                Else
+                    entry.slots(j).statusText = "Fallback: RTMI patch failed"
+                    entry.fallbackCount = entry.fallbackCount + 1
+                End If
+            Else
+                If Len(entry.slots(j).statusText) = 0 Then entry.slots(j).statusText = "Fallback: Not eligible"
+                entry.fallbackCount = entry.fallbackCount + 1
+            End If
+        Next j
+        StoreCacheEntry entry
+        totalComp = totalComp + entry.compiledCount
+    Next bi
+    VTableEndBatch
+    CompileProjectBasModulesEagerSinglePass = totalComp
+End Function
+
+Private Function CompileProjectClassesEagerFast(ByVal uncheckedMath As Boolean, _
+                                                ByVal contextObject As Object, _
+                                                ByVal excl As String, _
+                                                ByVal pTLib As LongPtr, _
+                                                ByVal includeClasses As Boolean, _
+                                                ByVal includeDocuments As Boolean) As Long
+    If m_enumClsCount <= 0 Or pTLib = 0 Then Exit Function
+    If Not EnsureCalibrated() Then Exit Function
+    If m_offTiDesc < 0 Or m_offDescModCtx < 0 Then Exit Function
+
+    Dim filterByAppObj As Boolean: filterByAppObj = Not (includeClasses And includeDocuments)
+    Dim fc As FastCallObj, useFc As Boolean: useFc = (m_pFcVtbl <> 0)
+    Dim vArgs(0 To 1) As Variant, pArgs(0 To 1) As LongPtr, vtArgs(0 To 1) As Integer, vRet As Variant
+    Dim totalComp As Long: totalComp = 0
+    Dim ci As Long
+
+    VTableBeginBatch
+    For ci = 0 To m_enumClsCount - 1
+        Dim cName As String: cName = m_enumClsNames(ci)
+        If InStr(1, excl, "," & LCase$(cName) & ",", vbBinaryCompare) = 0 Then
+            Dim pTI As LongPtr: pTI = 0
+            If useFc Then
+                fc.isCom = 1: fc.pTarget = pTLib: fc.oVft = 4 * PTR_SIZE: fc.nArgs = 2
+                fc.a0 = m_enumClsTiIdx(ci): fc.a1 = VarPtr(pTI)
+                InvokeFastCall fc
+                If CLng(fc.retVal) <> 0 Then pTI = 0
+            Else
+                vArgs(0) = m_enumClsTiIdx(ci): vtArgs(0) = vbLong: pArgs(0) = VarPtr(vArgs(0))
+                vArgs(1) = VarPtr(pTI): vtArgs(1) = vbLongPtr: pArgs(1) = VarPtr(vArgs(1))
+                If DispCallFunc(pTLib, 4 * PTR_SIZE, CC_STDCALL, vbLong, 2, vtArgs(0), pArgs(0), vRet) <> 0 _
+                   Or CLng(vRet) <> 0 Then pTI = 0
+            End If
+            If pTI <> 0 Then
+                Dim wantIt As Boolean: wantIt = True
+                If filterByAppObj Then
+                    If TypeInfoIsDocument(pTI) Then wantIt = includeDocuments Else wantIt = includeClasses
+                End If
+                If wantIt Then
+                    DisarmLazyClassByName cName
+                    Dim pVTable As LongPtr: pVTable = ResolveClassVTableFromTypeInfo(pTI)
+                    If pVTable <> 0 Then
+                        Dim idx As Long: idx = FindValidCacheEntry(pVTable)
+                        If idx < 0 Then idx = FindDocumentCacheEntry(pVTable)
+                        If idx >= 0 Then
+                            If m_cache(idx).uncheckedMath = uncheckedMath And (Not m_cache(idx).isPartialLazy) Then
+                                totalComp = totalComp + m_cache(idx).compiledCount
+                                pVTable = 0
+                            Else
+                                RestoreCacheEntry idx
+                            End If
+                        End If
+                        If pVTable <> 0 Then
+                            Dim repC As JITClassReport
+                            repC = CompileInternal(Nothing, pVTable, uncheckedMath, False, cName, pTI)
+                            totalComp = totalComp + repC.compiledCount
+                        End If
+                    End If
+                End If
+                ReleaseComObj pTI
+            End If
+        End If
+    Next ci
+    VTableEndBatch
+    CompileProjectClassesEagerFast = totalComp
 End Function
 
 ' Cache entry whose compiled methods live in this inner table of a document (Sheet1, ThisWorkbook)
@@ -11429,7 +11882,7 @@ Private Function PatchSelfLeafBasGate(ByVal pRtmi As LongPtr, _
 End Function
 
 Private Sub TrySelfPatchLeafMemHelpers()
-    #If Mac = 0 Then
+    #If Win64 And Mac = 0 Then
         If m_selfMemPatched Then Exit Sub
         If m_pState = 0 Or m_pCanaryGateExHdr = 0 Or m_opBasExitVoid <= 0 Then Exit Sub
         If m_pApiRtlMoveMem = 0 Or m_pApiRtlZeroMem = 0 Then Exit Sub
@@ -11437,16 +11890,19 @@ Private Sub TrySelfPatchLeafMemHelpers()
         If gateOVft < (7 * PTR_SIZE) Or gateOVft > (31 * PTR_SIZE) Then Exit Sub
         m_selfMemPatched = True
 
-        ' Pre-size m_buf (256 KB) and allocate the dedicated 4 KB RX page upfront so Win32 stubs
+        ' Pre-size m_buf (512 KB) and allocate the dedicated 4 KB RX page upfront so Win32 stubs
         ' can embed pLeafPage + 0x900 (pEmitCtlTbl) directly.
-        EnsureEmitBufCap 262143
+        EnsureEmitBufCap 524287
         Dim pLeafPage As LongPtr: pLeafPage = VirtualAlloc(0, &H1000&, MEM_COMMIT Or MEM_RESERVE, PAGE_READWRITE)
         If pLeafPage = 0 Then Exit Sub
 
-        Dim b(0 To 1535) As Byte
+        Dim b(0 To 2047) As Byte
         Dim pos As Long: pos = 0
         Dim offQi As Long, offAddRef As Long, offDisp As Long
         Dim offCopy As Long, offZero As Long, offLngG As Long, offLngL As Long, offPtrG As Long, offPtrL As Long
+        Dim offBytG As Long, offBytL As Long, offIntG As Long, offIntL As Long
+        Dim offNatCopy As Long, offNatZero As Long, offNatBytG As Long, offNatBytL As Long
+        Dim offNatIntG As Long, offNatIntL As Long, offNatLngG As Long, offNatLngL As Long, offNatPtrG As Long, offNatPtrL As Long
         Dim offEmitPrep As Long, offEB1 As Long, offEB2 As Long, offEB3 As Long, offEB4 As Long
         Dim offEI16 As Long, offEI32 As Long, offEMrm As Long, offEHex As Long
 
@@ -11531,6 +11987,147 @@ Private Sub TrySelfPatchLeafMemHelpers()
             RtEmitHex b, pos, "48 8B 42 08 48 8B 4A 10 48 89 08 31 C0 C3"
         #Else
             RtEmitHex b, pos, "8B 4C 24 08 8B 41 04 8B 51 08 89 10 31 C0 C2 08 00"
+        #End If
+        pos = AlignUp(pos, 16)
+
+        offBytG = pos
+        #If Win64 Then
+            RtEmitHex b, pos, "48 8B 42 08 0F B6 00 88 42 F8 31 C0 C3"
+        #Else
+            RtEmitHex b, pos, "8B 4C 24 08 8B 51 04 0F B6 12 88 91"
+            RtEmitI32B b, pos, m_localFrameBase - 10
+            RtEmitHex b, pos, "31 C0 C2 08 00"
+        #End If
+        pos = AlignUp(pos, 16)
+
+        offBytL = pos
+        #If Win64 Then
+            RtEmitHex b, pos, "48 8B 42 08 8A 4A 10 88 08 31 C0 C3"
+        #Else
+            RtEmitHex b, pos, "8B 4C 24 08 8B 41 04 8A 51 08 88 10 31 C0 C2 08 00"
+        #End If
+        pos = AlignUp(pos, 16)
+
+        offIntG = pos
+        #If Win64 Then
+            RtEmitHex b, pos, "48 8B 42 08 66 8B 00 66 89 42 F8 31 C0 C3"
+        #Else
+            RtEmitHex b, pos, "8B 4C 24 08 8B 51 04 66 8B 12 66 89 91"
+            RtEmitI32B b, pos, m_localFrameBase - 10
+            RtEmitHex b, pos, "31 C0 C2 08 00"
+        #End If
+        pos = AlignUp(pos, 16)
+
+        offIntL = pos
+        #If Win64 Then
+            RtEmitHex b, pos, "48 8B 42 08 66 8B 4A 10 66 89 08 31 C0 C3"
+        #Else
+            RtEmitHex b, pos, "8B 4C 24 08 8B 41 04 66 8B 51 08 66 89 10 31 C0 C2 08 00"
+        #End If
+        pos = AlignUp(pos, 16)
+
+        ' Direct native .bas ABI micro-stubs for self-hosted compiler callers (zero VBE7/VCallBasic overhead!)
+        offNatBytG = pos
+        #If Win64 Then
+            RtEmitHex b, pos, "0F B6 01 88 02 31 C0 C3"
+        #Else
+            RtEmitHex b, pos, "8B 44 24 04 0F B6 00 8B 54 24 08 88 02 31 C0 C2 08 00"
+        #End If
+        pos = AlignUp(pos, 16)
+
+        offNatBytL = pos
+        #If Win64 Then
+            RtEmitHex b, pos, "88 11 31 C0 C3"
+        #Else
+            RtEmitHex b, pos, "8B 44 24 04 8A 54 24 08 88 10 31 C0 C2 08 00"
+        #End If
+        pos = AlignUp(pos, 16)
+
+        offNatIntG = pos
+        #If Win64 Then
+            RtEmitHex b, pos, "66 8B 01 66 89 02 31 C0 C3"
+        #Else
+            RtEmitHex b, pos, "8B 44 24 04 66 8B 00 8B 54 24 08 66 89 02 31 C0 C2 08 00"
+        #End If
+        pos = AlignUp(pos, 16)
+
+        offNatIntL = pos
+        #If Win64 Then
+            RtEmitHex b, pos, "66 89 11 31 C0 C3"
+        #Else
+            RtEmitHex b, pos, "8B 44 24 04 66 8B 54 24 08 66 89 10 31 C0 C2 08 00"
+        #End If
+        pos = AlignUp(pos, 16)
+
+        offNatLngG = pos
+        #If Win64 Then
+            RtEmitHex b, pos, "8B 01 89 02 31 C0 C3"
+        #Else
+            RtEmitHex b, pos, "8B 44 24 04 8B 00 8B 54 24 08 89 02 31 C0 C2 08 00"
+        #End If
+        pos = AlignUp(pos, 16)
+
+        offNatLngL = pos
+        #If Win64 Then
+            RtEmitHex b, pos, "89 11 31 C0 C3"
+        #Else
+            RtEmitHex b, pos, "8B 44 24 04 8B 54 24 08 89 10 31 C0 C2 08 00"
+        #End If
+        pos = AlignUp(pos, 16)
+
+        offNatPtrG = pos
+        #If Win64 Then
+            RtEmitHex b, pos, "48 8B 01 48 89 02 31 C0 C3"
+        #Else
+            RtEmitHex b, pos, "8B 44 24 04 8B 00 8B 54 24 08 89 02 31 C0 C2 08 00"
+        #End If
+        pos = AlignUp(pos, 16)
+
+        offNatPtrL = pos
+        #If Win64 Then
+            RtEmitHex b, pos, "48 89 11 31 C0 C3"
+        #Else
+            RtEmitHex b, pos, "8B 44 24 04 8B 54 24 08 89 10 31 C0 C2 08 00"
+        #End If
+        pos = AlignUp(pos, 16)
+
+        offNatCopy = pos
+        #If Win64 Then
+            RtEmitHex b, pos, "4D 85 C0"
+            Dim ncJ1 As Long: ncJ1 = RtJcc8(b, pos, &H7E)
+            RtEmitHex b, pos, "48 39 D1"
+            Dim ncJ2 As Long: ncJ2 = RtJcc8(b, pos, &H74)
+            RtEmitHex b, pos, "48 83 EC 28 48 B8": RtEmitPtr b, pos, m_pApiRtlMoveMem
+            RtEmitHex b, pos, "FF D0 48 83 C4 28"
+            RtPatch8 b, ncJ1, pos: RtPatch8 b, ncJ2, pos
+            RtEmitHex b, pos, "31 C0 C3"
+        #Else
+            RtEmitHex b, pos, "8B 4C 24 0C 85 C9"
+            Dim nc32J1 As Long: nc32J1 = RtJcc8(b, pos, &H7E)
+            RtEmitHex b, pos, "8B 54 24 04 8B 44 24 08 39 C2"
+            Dim nc32J2 As Long: nc32J2 = RtJcc8(b, pos, &H74)
+            RtEmitHex b, pos, "51 50 52 B8": RtEmitI32B b, pos, CLng(m_pApiRtlMoveMem)
+            RtEmitHex b, pos, "FF D0"
+            RtPatch8 b, nc32J1, pos: RtPatch8 b, nc32J2, pos
+            RtEmitHex b, pos, "31 C0 C2 0C 00"
+        #End If
+        pos = AlignUp(pos, 16)
+
+        offNatZero = pos
+        #If Win64 Then
+            RtEmitHex b, pos, "48 85 D2"
+            Dim nzJ1 As Long: nzJ1 = RtJcc8(b, pos, &H7E)
+            RtEmitHex b, pos, "48 83 EC 28 48 B8": RtEmitPtr b, pos, m_pApiRtlZeroMem
+            RtEmitHex b, pos, "FF D0 48 83 C4 28"
+            RtPatch8 b, nzJ1, pos
+            RtEmitHex b, pos, "31 C0 C3"
+        #Else
+            RtEmitHex b, pos, "8B 4C 24 08 85 C9"
+            Dim nz32J1 As Long: nz32J1 = RtJcc8(b, pos, &H7E)
+            RtEmitHex b, pos, "51 FF 74 24 08 B8": RtEmitI32B b, pos, CLng(m_pApiRtlZeroMem)
+            RtEmitHex b, pos, "FF D0"
+            RtPatch8 b, nz32J1, pos
+            RtEmitHex b, pos, "31 C0 C2 08 00"
         #End If
         pos = AlignUp(pos, 16)
 
@@ -11776,19 +12373,33 @@ Private Sub TrySelfPatchLeafMemHelpers()
         MemCopy m_pState, VarPtr(st), LenB(st)
 
         Dim pStub As LongPtr, pRtmi As LongPtr
+        m_leafDirectCnt = 0
+        m_leafEmitOrigCnt = 0
         pStub = ExtractBasOrigStubFromAddrOf(AddressOf MemCopy)
         If pStub <> 0 Then
             pRtmi = ExtractRtmiFromStub(pStub)
-            If pRtmi <> 0 Then Call PatchSelfLeafBasGate(pRtmi, pLeafVtbl, UnsignedAdd(pLeafPage, offCopy), m_opBasExitVoid)
+            If pRtmi <> 0 Then
+                Call PatchSelfLeafBasGate(pRtmi, pLeafVtbl, UnsignedAdd(pLeafPage, offCopy), m_opBasExitVoid)
+                m_leafDirectRtmi(m_leafDirectCnt) = pRtmi
+                m_leafDirectAddr(m_leafDirectCnt) = UnsignedAdd(pLeafPage, offNatCopy)
+                m_leafDirectRet(m_leafDirectCnt) = tyVoid
+                m_leafDirectCnt = m_leafDirectCnt + 1
+            End If
         End If
 
         pStub = ExtractBasOrigStubFromAddrOf(AddressOf MemZero)
         If pStub <> 0 Then
             pRtmi = ExtractRtmiFromStub(pStub)
-            If pRtmi <> 0 Then Call PatchSelfLeafBasGate(pRtmi, pLeafVtbl, UnsignedAdd(pLeafPage, offZero), m_opBasExitVoid)
+            If pRtmi <> 0 Then
+                Call PatchSelfLeafBasGate(pRtmi, pLeafVtbl, UnsignedAdd(pLeafPage, offZero), m_opBasExitVoid)
+                m_leafDirectRtmi(m_leafDirectCnt) = pRtmi
+                m_leafDirectAddr(m_leafDirectCnt) = UnsignedAdd(pLeafPage, offNatZero)
+                m_leafDirectRet(m_leafDirectCnt) = tyVoid
+                m_leafDirectCnt = m_leafDirectCnt + 1
+            End If
         End If
 
-        ' Self-patch MemLong (Get/Let) and MemLongPtr (Get/Let) via LibNativeJIT's own ITypeInfo
+        ' Self-patch MemByte/MemInt/MemLong/MemLongPtr (Get/Let) + Emit* via LibNativeJIT's own ITypeInfo
         Dim pSelfTI As LongPtr: pSelfTI = 0
         If m_pSelfModCtx = 0 Or m_pFcVtbl = 0 Then Exit Sub
         If Not DiscoverSelfTypeLibAndModTI(m_pSelfModCtx, pSelfTI) Then Exit Sub
@@ -11806,11 +12417,15 @@ Private Sub TrySelfPatchLeafMemHelpers()
         MemCopy VarPtr(ta), pTA, LenB(ta)
         fcC.oVft = 19 * PTR_SIZE: fcC.nArgs = 1: fcC.a0 = pTA: InvokeFastCall fcC
 
-        Dim opExitI4 As Long, opExitPtr As Long
+        Dim opExitUI1 As Long, opExitI2 As Long, opExitI4 As Long, opExitPtr As Long
         #If Win64 Then
+            opExitUI1 = m_opBasExitBase + 0
+            opExitI2 = m_opBasExitBase + 1
             opExitI4 = m_opBasExitBase + 2
             opExitPtr = m_opBasExitBase + 11
         #Else
+            opExitUI1 = W32Op(&HFC, &HCC)
+            opExitI2 = &H15
             opExitI4 = &H14
             opExitPtr = &H14
         #End If
@@ -11828,11 +12443,17 @@ Private Sub TrySelfPatchLeafMemHelpers()
                    Or (fd.invkind = 1 And fd.cParams >= 1 And fd.cParams <= 4) Then
                     mNm = ReadMemberName(pSelfTI, fd.memid)
                     Dim targetOffLeaf As Long: targetOffLeaf = -1
+                    Dim targetNatOff As Long: targetNatOff = -1
+                    Dim targetNatRet As JITTypeKind: targetNatRet = tyVoid
                     Dim targetExitLeaf As Long: targetExitLeaf = m_opBasExitVoid
-                    If mNm = "MemLong" And (fd.invkind = 2 Or fd.invkind = 4) Then
-                        If fd.invkind = 2 Then targetOffLeaf = offLngG: targetExitLeaf = opExitI4 Else targetOffLeaf = offLngL
+                    If mNm = "MemByte" And (fd.invkind = 2 Or fd.invkind = 4) Then
+                        If fd.invkind = 2 Then targetOffLeaf = offBytG: targetNatOff = offNatBytG: targetNatRet = tyUI1: targetExitLeaf = opExitUI1 Else targetOffLeaf = offBytL: targetNatOff = offNatBytL
+                    ElseIf mNm = "MemInt" And (fd.invkind = 2 Or fd.invkind = 4) Then
+                        If fd.invkind = 2 Then targetOffLeaf = offIntG: targetNatOff = offNatIntG: targetNatRet = tyI2: targetExitLeaf = opExitI2 Else targetOffLeaf = offIntL: targetNatOff = offNatIntL
+                    ElseIf mNm = "MemLong" And (fd.invkind = 2 Or fd.invkind = 4) Then
+                        If fd.invkind = 2 Then targetOffLeaf = offLngG: targetNatOff = offNatLngG: targetNatRet = tyI4: targetExitLeaf = opExitI4 Else targetOffLeaf = offLngL: targetNatOff = offNatLngL
                     ElseIf mNm = "MemLongPtr" And (fd.invkind = 2 Or fd.invkind = 4) Then
-                        If fd.invkind = 2 Then targetOffLeaf = offPtrG: targetExitLeaf = opExitPtr Else targetOffLeaf = offPtrL
+                        If fd.invkind = 2 Then targetOffLeaf = offPtrG: targetNatOff = offNatPtrG: targetNatRet = tyPtr: targetExitLeaf = opExitPtr Else targetOffLeaf = offPtrL: targetNatOff = offNatPtrL
                     ElseIf fd.invkind = 1 Then
                         Select Case mNm
                             Case "EmitB1":      If fd.cParams = 1 Then targetOffLeaf = offEB1
@@ -11851,15 +12472,425 @@ Private Sub TrySelfPatchLeafMemHelpers()
                         If MemLong(VarPtr(fcC.retVal)) = 0 And pProcStub <> 0 Then
                             pRtmi = ExtractRtmiFromStub(pProcStub)
                             If pRtmi <> 0 Then
+                                If targetNatOff >= 0 And m_leafDirectCnt <= 9 Then
+                                    m_leafDirectRtmi(m_leafDirectCnt) = pRtmi
+                                    m_leafDirectAddr(m_leafDirectCnt) = UnsignedAdd(pLeafPage, targetNatOff)
+                                    m_leafDirectRet(m_leafDirectCnt) = targetNatRet
+                                    m_leafDirectCnt = m_leafDirectCnt + 1
+                                End If
+                                If fd.invkind = 1 And m_leafEmitOrigCnt <= 7 Then
+                                    m_leafEmitOrigRtmi(m_leafEmitOrigCnt) = pRtmi
+                                    m_leafEmitOrigEx(m_leafEmitOrigCnt) = MemLongPtr(UnsignedAdd(pRtmi, m_offExHdr))
+                                    m_leafEmitOrigCnt = m_leafEmitOrigCnt + 1
+                                End If
                                 If PatchSelfLeafBasGate(pRtmi, pLeafVtbl, UnsignedAdd(pLeafPage, targetOffLeaf), targetExitLeaf) Then patchedCnt = patchedCnt + 1
                             End If
                         End If
-                        If patchedCnt >= 12 Then Exit For
+                        If patchedCnt >= 16 Then Exit For
                     End If
                 End If
             End If
         Next idxF
         ReleaseComObj pSelfTI
+    #End If
+End Sub
+
+Private Function IsLeafPageEmitProc(ByVal procName As String) As Boolean
+    Select Case procName
+        Case "EmitB1", "EmitB2", "EmitB3", "EmitB4", "EmitI16", "EmitI32", "EmitModRmBp", "EmitHex"
+            IsLeafPageEmitProc = True
+    End Select
+End Function
+
+Private Function SelfHostWaveOf(ByVal procName As String) As Long
+    Select Case procName
+        ' Wave 1a: Ultra-hot emitter leaves, operand encoders & branch fixups
+        Case "EmitB1", "EmitB2", "EmitB3", "EmitB4", "EmitI16", "EmitI32", "EmitModRmBp", "EmitHex", _
+             "RtEmitHex", "EnsureCap", _
+             "AlignUp", "UnsignedAdd", "HashPtrMask", "ExI32", "ReadU16", "IsReadableMem", "IsInVbe", _
+             "EvalSlotDisp", "BpDisp", "FindPromotedLocal", "FindSACacheSlot", _
+             "CanFuseCmpBranch", "CanFuseRhsAndBinOp", "CanFuseArrayRhsBinOp", _
+             "AddFixup", "PatchRel8", "PatchRel32", "PatchRel32List", _
+             "EmitRexW", "EmitJcc8", "EmitJcc32", "EmitJmp32", "EmitJcc32Push", "EmitJmp32Push", _
+             "EmitJccIr", "EmitJmpIr", "EmitJmpKnown", "EmitJccKnown", "EmitJmpFixup", "EmitJccFixup", _
+             "EmitModRmBaseDisp", "EmitModRmRegDisp", "EmitMovRM", "EmitLeaRM", "EmitAluRM", "EmitSseRM"
+            SelfHostWaveOf = 1
+        ' Wave 1b: Core pointer/reg/stack/call helpers & FoldConstantsIR callees
+        Case "EmitPtrMovFromBp", "EmitPtrMovToBp", "EmitPtrLeaBp", "EmitPtrZeroBp", "EmitPtrOp2", "EmitPtrOp3", _
+             "EmitPtr64", "EmitCallNative1Rcx", "EmitCallNative2RcxRdx", "EmitCallNativePtr", "EmitCallNativeArgs", _
+             "EmitStoreTosToBp", "EmitStoreTosByRef", "EmitStoreTosToVarOrBp", "EmitStoreReg0ToPromoted", _
+             "EmitLoadBpToReg", "EmitLoadRfBasePtr", "EmitLoadImmI32Reg", "EmitCheckFloatInfinity", _
+             "EmitCastToBool", "EmitCmpI64EaxEdxAgainstBp", "EmitJumpIfNotPlainVtInEax", "EmitLdVarOp", _
+             "EmitStoreMemDisp", "EmitStoreElemIndexed", "EmitStackCheck", "EmitStackGuard", _
+             "PushV", "PopV", "EnsureTosInReg", "SpillTos", "SpillAllRegs", "FlushRegCache", "FlushTosToStack", _
+             "BeginCallArgs", "AddCallArgReg", "AddCallArgBpVal", "AddCallArgBpLea", "AddCallArgImm", _
+             "ShrinkFrame", "EmitBinOpReg", "EmitFusedCmpBranch", "EmitFloatAlu", "EmitMethodFpConstPool"
+            SelfHostWaveOf = 1
+        ' Wave 1c: IR/store/vcall/decoder/inline helpers & VbeGate/Unwind emitters
+        Case "IsFiniteDouble", "IsFiniteSingle", "ReadR8FromInst", "ReadR4FromInst", "FoldR8ToInst", "FoldR4ToInst", _
+             "CompactFoldedNopsIR", "LocalCopyConstPropPass", "NormalizeStatementMarkers", "MethodHasLoop", "MaxOutgoingCallSlots", _
+             "InitArgOffsetMaps", "FinalizePromotedSaveOffsets", _
+             "EmitStoreBstrAtSlotPtr", "EmitStoreBstrCopyAtSlotPtr", "EmitAssignVariantPtrs", _
+             "EmitAssignObjAtSlotPtr", "EmitSetObjIntoVarPtrInRcx", "EmitMoveVarScratchToDisp", _
+             "EmitStoreRaxBstrIntoDstVarPtr", "EmitStoreNullIntoDstVarPtr", "EmitCallMeRefCount", _
+             "EmitVCall", "EmitForNextGeneral", "EmitBstrLocalStore", "EmitBstrByRefStore", _
+             "EmitLocalVarStoreOp", "EmitByRefVarStoreOp", "EmitLocalObjStoreOp", "EmitVarUnboxOp", _
+             "EmitLenBstrOp", "EmitSubstrBstrOp", "EmitFixOrIntOp", "EmitUnboxObjOp", "EmitQiObjOp", _
+             "EmitPushLateArgOp", "EmitInitPhase8PrologueState", "EmitUnlockArrTmpSlotDisp", _
+             "EmitUnlockAllArrTmps", "EmitVbeGateThunk", "BuildX64UnwindInfo"
+            SelfHostWaveOf = 1
+        ' Wave 1d: Hot decoder, Friend/inline, and backend support helpers
+        Case "DecodeDispIdNamedCommon", "DecodeLateNamedCommon", "DecodeReDimFields", _
+             "DecodeJumpTableCommon", "DecodeImpAdCallUdtCommon", "ResolveMethodConstWStr", _
+             "ResolveMethodConstBstr", "ResolveMethodBasCalleeRtmi", "ResolveMethodTblEntryPtr", _
+             "LookupCompiledBasRtmi", "LookupCompiledClassRtmi", "TryLowerVbeRtcIntrinsic", _
+             "ResolveNativeStubForBasRtmi", "ResolveNewDescPtr", "InferWin32BasCalleeRetType", _
+             "GetExcodeStepBytes", "ReadLineNumbersFromExHdr", "TryBuildFriendMethodIR", _
+             "GuardSelfPatchingVbeStubClass", "TryInlineClassLeafCalls", "TryHoistInvariantMeFields", _
+             "TryHoistInvariantByRefScalars", "TryInlineSiblingAndCrossLeafCalls", "IsEligibleLeafForInline", _
+             "ProjSibMapLookup", "RtmiMapFind", "BasStubCacheLookup", "BasStubCachePut", _
+             "CanUseFastLocalErr", "IsMethodTcoEligible", "MarkDispEmptyVar", "ClearEmptyVarTrack", _
+             "FindEmptyVarTrack", "GetRetLocalSlotOff", "HasUnsupportedX86Op", _
+             "EmitLoadCallArgRegX64", "EmitInvalidateAliasedSACaches", "EmitLeafIntoRhs", _
+             "EmitLoadVarPtrToReg", "EmitVarClearSlot", "EmitVarCopySlot", "EmitBstrFreeSlot", "EmitObjReleaseSlot"
+            SelfHostWaveOf = 1
+        ' Wave 2: Medium IR optimizer passes & hot backend engines (compiled at native speed using Wave 1!)
+        Case "SroaLocalUdtFieldsIR", "FoldConstantsIR", "SimplifyCfgAndDceIR", "AliasLoopArrays", _
+             "PrescanConstForSteps", "PrescanDeferFloatInfCheck", "PrescanSACacheSlots", "PrescanBceSafeArrays", _
+             "PrescanPromotedLocals", "PrescanShortForwardBranches", "VerifyMethodIRCfg", _
+             "ValidatePrePublishInvariants", "ResolveFixups", _
+             "EmitPrologue", "EmitEpilogue", "EmitAluOrCmpCore", "EmitCastOp", _
+             "EmitCallBasProc", "EmitCallDeclare", "EmitCallFriendRtmi", _
+             "EmitStringBstrOp", "EmitJoinBstrOp", "EmitStrCompOp", _
+             "EmitVarBinOp", "EmitVarCmpOp", "EmitLateCallOp", "EmitDispIdCallOp", "EmitVarIdxElemOp", _
+             "EmitInstruction"
+            SelfHostWaveOf = 2
+        ' Wave 3: The 3 giant 6k-8k inst compiler engines (compiled at FULL native speed using Wave 1 + Wave 2!)
+        Case "FinalizePhase4IR", "DecodeMethodToIR", "CompileMethodIRCore"
+            SelfHostWaveOf = 3
+    End Select
+End Function
+
+'*******************************************************************************
+' 2-Wave Self-Hosting of LibNativeJIT's Hot Compiler Passes (Win64 + Win32):
+'   Wave 1 compiles ~110 pure emitter/encoder/helper leaves and activates them;
+'   Wave 2 then compiles the heavy IR optimizer, decoder, finalizer, and backend
+'   engines AT NATIVE SPEED using Wave 1!
+' Every activated RTMI patch is recorded in st.pPatches (NOT m_cache) so:
+'   - UncompileProject() keeps the compiler fast and never uncompiles active frames
+'   - VBE Reset (End) restores every single LibNativeJIT stub cleanly before free
+'*******************************************************************************
+Private Sub TrySelfHostCompilerHotPasses()
+    #If Win64 And Mac = 0 Then
+        If m_selfHostDone Or m_inSelfHost Then Exit Sub
+        If Not EnsureArenaInitialized() Then Exit Sub
+        If Not EnsureCalibrated() Then Exit Sub
+        If m_pSelfModCtx = 0 Or m_pFcVtbl = 0 Then Exit Sub
+
+        Dim pSelfTI As LongPtr: pSelfTI = 0
+        If Not DiscoverSelfTypeLibAndModTI(m_pSelfModCtx, pSelfTI) Then Exit Sub
+        If pSelfTI = 0 Then Exit Sub
+
+        m_inSelfHost = True
+        Dim t0 As Double: t0 = Timer
+
+        Dim fcS As FastCallObj
+        Dim pTA As LongPtr: pTA = 0
+        fcS.isCom = 1: fcS.pTarget = pSelfTI: fcS.oVft = 3 * PTR_SIZE: fcS.nArgs = 1: fcS.a0 = VarPtr(pTA)
+        InvokeFastCall fcS
+        If MemLong(VarPtr(fcS.retVal)) <> 0 Or pTA = 0 Then
+            ReleaseComObj pSelfTI
+            m_inSelfHost = False
+            Exit Sub
+        End If
+        Dim ta As TYPEATTR_HDR
+        MemCopy VarPtr(ta), pTA, LenB(ta)
+        fcS.oVft = 19 * PTR_SIZE: fcS.nArgs = 1: fcS.a0 = pTA: InvokeFastCall fcS
+
+        Dim w1Methods() As JITMethodIR: ReDim w1Methods(0 To 255)
+        Dim w2Methods() As JITMethodIR: ReDim w2Methods(0 To 63)
+        Dim w3Methods() As JITMethodIR: ReDim w3Methods(0 To 15)
+        Dim w1Cnt As Long: w1Cnt = 0
+        Dim w2Cnt As Long: w2Cnt = 0
+        Dim w3Cnt As Long: w3Cnt = 0
+
+        Dim idxF As Long, pFD As LongPtr, fd As FUNCDESC_UDT
+        Dim mNm As String, wv As Long, pProcStub As LongPtr
+        For idxF = 0 To ta.cFuncs - 1
+            pFD = 0
+            fcS.oVft = 5 * PTR_SIZE: fcS.nArgs = 2: fcS.a0 = idxF: fcS.a1 = VarPtr(pFD): InvokeFastCall fcS
+            If MemLong(VarPtr(fcS.retVal)) = 0 And pFD <> 0 Then
+                MemCopy VarPtr(fd), pFD, LenB(fd)
+                If (fd.memid And &HF0000000) = &H60000000 And (fd.wFuncFlags And FUNCFLAG_FRESTRICTED) = 0 _
+                   And fd.invkind = 1 Then
+                    mNm = ReadMemberName(pSelfTI, fd.memid)
+                    wv = SelfHostWaveOf(mNm)
+                    If wv > 0 Then
+                        pProcStub = 0
+                        fcS.oVft = 15 * PTR_SIZE: fcS.nArgs = 3: fcS.a0 = fd.memid: fcS.a1 = fd.invkind: fcS.a2 = VarPtr(pProcStub)
+                        InvokeFastCall fcS
+                        If MemLong(VarPtr(fcS.retVal)) = 0 And pProcStub <> 0 Then
+                            Dim tmpM As JITMethodIR
+                            ParseFuncDesc pSelfTI, 0, fd, tmpM, False, True, pProcStub, IIf(wv = 1, w1Cnt, w2Cnt)
+                            PopulateMethodCodePointers tmpM
+                            If tmpM.pRTMI <> 0 Then
+                                BasStubCachePut tmpM.pRTMI, pProcStub
+                                If IsLeafPageEmitProc(mNm) Then
+                                    Dim lfK As Long
+                                    For lfK = 0 To m_leafEmitOrigCnt - 1
+                                        If m_leafEmitOrigRtmi(lfK) = tmpM.pRTMI And m_leafEmitOrigEx(lfK) <> 0 Then
+                                            PopulateMethodFromExHdrOverride tmpM, m_leafEmitOrigEx(lfK)
+                                            Exit For
+                                        End If
+                                    Next lfK
+                                End If
+                                If wv = 1 And w1Cnt <= UBound(w1Methods) Then
+                                    w1Methods(w1Cnt) = tmpM
+                                    w1Cnt = w1Cnt + 1
+                                ElseIf wv = 2 And w2Cnt <= UBound(w2Methods) Then
+                                    w2Methods(w2Cnt) = tmpM
+                                    w2Cnt = w2Cnt + 1
+                                ElseIf wv = 3 And w3Cnt <= UBound(w3Methods) Then
+                                    w3Methods(w3Cnt) = tmpM
+                                    w3Cnt = w3Cnt + 1
+                                End If
+                            End If
+                        End If
+                    End If
+                End If
+                fcS.oVft = 20 * PTR_SIZE: fcS.nArgs = 1: fcS.a0 = pFD: InvokeFastCall fcS
+            End If
+        Next idxF
+
+        Dim dirCnt As Long: dirCnt = m_leafDirectCnt
+        Dim totalSelf As Long: totalSelf = dirCnt + w1Cnt + w2Cnt + w3Cnt
+        If (w1Cnt + w2Cnt + w3Cnt) <= 0 Then
+            ReleaseComObj pSelfTI
+            m_inSelfHost = False
+            m_selfHostDone = True
+            Exit Sub
+        End If
+
+        Dim selfMethods() As JITMethodIR: ReDim selfMethods(0 To totalSelf - 1)
+        Dim i As Long
+        For i = 0 To dirCnt - 1
+            selfMethods(i).pRTMI = m_leafDirectRtmi(i)
+            selfMethods(i).retType = m_leafDirectRet(i)
+            selfMethods(i).isEligible = True
+        Next i
+        For i = 0 To w1Cnt - 1: selfMethods(dirCnt + i) = w1Methods(i): Next i
+        For i = 0 To w2Cnt - 1: selfMethods(dirCnt + w1Cnt + i) = w2Methods(i): Next i
+        For i = 0 To w3Cnt - 1: selfMethods(dirCnt + w1Cnt + w2Cnt + i) = w3Methods(i): Next i
+
+        Dim pSelfSlots As LongPtr: pSelfSlots = ArenaAllocMetaBlock(totalSelf * PTR_SIZE)
+        If pSelfSlots = 0 Then
+            ReleaseComObj pSelfTI
+            m_inSelfHost = False
+            Exit Sub
+        End If
+
+        Dim pNatives() As LongPtr: ReDim pNatives(0 To totalSelf - 1)
+        Dim pFakeExs() As LongPtr: ReDim pFakeExs(0 To totalSelf - 1)
+        ' Pre-populate direct native ABI MemByte/MemInt/MemLong/MemLongPtr/MemCopy/MemZero stubs from pLeafPage!
+        For i = 0 To dirCnt - 1
+            pNatives(i) = m_leafDirectAddr(i)
+            MemLongPtr(UnsignedAdd(pSelfSlots, i * PTR_SIZE)) = m_leafDirectAddr(i)
+        Next i
+
+        Dim emptyRtmis() As LongPtr
+        Dim offExHdr As Long: offExHdr = GetRtmiExHdrOffset()
+        Dim totalActivated As Long: totalActivated = 0
+        Dim savedOptDis As Boolean: savedOptDis = m_optDisable
+        ' Compile self-hosted hot passes at full -O2 (regalloc + SA cache + BCE) so Decode/Compile run at max native speed!
+        m_optDisable = False
+
+        Dim wave As Long
+        For wave = 1 To 3
+            Dim sFirst As Long, sLast As Long, mapCnt As Long
+            If wave = 1 Then
+                sFirst = dirCnt: sLast = dirCnt + w1Cnt - 1: mapCnt = dirCnt + w1Cnt
+            ElseIf wave = 2 Then
+                sFirst = dirCnt + w1Cnt: sLast = dirCnt + w1Cnt + w2Cnt - 1: mapCnt = dirCnt + w1Cnt + w2Cnt
+            Else
+                sFirst = dirCnt + w1Cnt + w2Cnt: sLast = totalSelf - 1: mapCnt = totalSelf
+            End If
+            If sLast < sFirst Then GoTo NextSelfWave
+
+            ' Build O(1) RTMI->slot map: Wave 1 sees ONLY Wave 1 (cannot call uncompiled Wave 2!);
+            ' Wave 2 sees Wave 1 (already live!) + Wave 2!
+            ProjSibMapBuild selfMethods, mapCnt, pSelfSlots
+            For i = sFirst To sLast
+                If selfMethods(i).isEligible Then
+                    DecodeMethodToIR selfMethods(i), 0, 0, Empty, Empty, 0, Empty, emptyRtmis, 0, pSelfSlots, pSelfTI
+                End If
+            Next i
+            ProjSibMapClear
+
+            ' Pre-codegen fallback & callsVba fixpoint over this wave
+            Dim chgS As Boolean: chgS = True
+            Do While chgS
+                chgS = False
+                For i = sFirst To sLast
+                    If selfMethods(i).isEligible And (Not selfMethods(i).hasBreakpoint) Then
+                        If selfMethods(i).hasLocalOnError And selfMethods(i).callsVba Then
+                            selfMethods(i).isEligible = False
+                            chgS = True
+                        Else
+                            Dim kS As Long
+                            For kS = 0 To selfMethods(i).instCount - 1
+                                If selfMethods(i).insts(kS).op = irCallBasProc And selfMethods(i).insts(kS).srcType = tyPtr Then
+                                    Dim cS As Long: cS = selfMethods(i).insts(kS).valBits64Lo
+                                    If cS >= 0 And cS < mapCnt Then
+                                        Dim calleeDead As Boolean
+                                        If cS < sFirst Then
+                                            calleeDead = (pNatives(cS) = 0)
+                                        Else
+                                            calleeDead = (Not selfMethods(cS).isEligible) Or selfMethods(cS).hasBreakpoint
+                                        End If
+                                        If calleeDead Then
+                                            If selfMethods(cS).pOrigStub <> 0 Then
+                                                selfMethods(i).insts(kS).op = irCallDeclare
+                                                selfMethods(i).insts(kS).srcType = tyVoid
+                                                selfMethods(i).insts(kS).targetAddr = selfMethods(cS).pOrigStub
+                                                If Not selfMethods(i).callsVba Then
+                                                    selfMethods(i).callsVba = True
+                                                    chgS = True
+                                                End If
+                                            Else
+                                                selfMethods(i).isEligible = False
+                                                chgS = True
+                                                Exit For
+                                            End If
+                                        ElseIf selfMethods(cS).callsVba And (Not selfMethods(i).callsVba) Then
+                                            selfMethods(i).callsVba = True
+                                            chgS = True
+                                        End If
+                                    End If
+                                End If
+                            Next kS
+                        End If
+                    End If
+                Next i
+            Loop
+
+            ' Compile & publish wave inside one W^X batch (strict Checked VBA semantics for compiler safety!)
+            ArenaBeginBatch
+            For i = sFirst To sLast
+                If selfMethods(i).isEligible And (Not selfMethods(i).hasBreakpoint) Then
+                    Dim sCode() As Byte, sCb As Long, sPro As Long, sFrm As Long
+                    Dim sGateOff As Long, sGateFrm As Long, sUnw() As Byte, sCbUnw As Long
+                    Dim sFakeEx As LongPtr: sFakeEx = 0
+                    Dim sNat As LongPtr: sNat = 0
+                    If CompileMethodIR(selfMethods(i), sCode, sCb, sPro, sFrm, _
+                                       False, archAuto, True, sGateOff, sGateFrm, True) Then
+                        sCbUnw = GetLastX64UnwindInfo(sUnw)
+                        sNat = ArenaPublishMethod(selfMethods(i), m_buf, sCb, sGateOff, _
+                                                  sPro, sFrm, sGateFrm, sFakeEx, sUnw, sCbUnw)
+                    End If
+                    If sNat <> 0 And sFakeEx <> 0 Then
+                        pNatives(i) = sNat
+                        pFakeExs(i) = sFakeEx
+                        MemLongPtr(UnsignedAdd(pSelfSlots, i * PTR_SIZE)) = sNat
+                    End If
+                End If
+            Next i
+
+            ' Targeted per-procedure fixpoint if any wave callee failed inside CompileMethodIR
+            chgS = True
+            Do While chgS
+                chgS = False
+                For i = sFirst To sLast
+                    If pNatives(i) <> 0 Then
+                        Dim needRecS As Boolean: needRecS = False
+                        Dim badCalleeS As Boolean: badCalleeS = False
+                        For kS = 0 To selfMethods(i).instCount - 1
+                            If selfMethods(i).insts(kS).op = irCallBasProc And selfMethods(i).insts(kS).srcType = tyPtr Then
+                                cS = selfMethods(i).insts(kS).valBits64Lo
+                                If cS >= 0 And cS < mapCnt Then
+                                    If pNatives(cS) = 0 Then
+                                        If selfMethods(cS).pOrigStub <> 0 Then
+                                            selfMethods(i).insts(kS).op = irCallDeclare
+                                            selfMethods(i).insts(kS).srcType = tyVoid
+                                            selfMethods(i).insts(kS).targetAddr = selfMethods(cS).pOrigStub
+                                            selfMethods(i).callsVba = True
+                                            needRecS = True
+                                        Else
+                                            badCalleeS = True
+                                            Exit For
+                                        End If
+                                    ElseIf selfMethods(cS).callsVba And (Not selfMethods(i).callsVba) Then
+                                        selfMethods(i).callsVba = True
+                                        chgS = True
+                                        If selfMethods(i).hasLocalOnError Then needRecS = True
+                                    End If
+                                End If
+                            End If
+                        Next kS
+                        If badCalleeS Then
+                            pNatives(i) = 0: pFakeExs(i) = 0
+                            MemLongPtr(UnsignedAdd(pSelfSlots, i * PTR_SIZE)) = 0
+                            chgS = True
+                        ElseIf needRecS Then
+                            Dim srCode() As Byte, srCb As Long, srPro As Long, srFrm As Long
+                            Dim srGateOff As Long, srGateFrm As Long, srUnw() As Byte, srCbUnw As Long
+                            Dim srFakeEx As LongPtr: srFakeEx = 0
+                            Dim srNat As LongPtr: srNat = 0
+                            If CompileMethodIR(selfMethods(i), srCode, srCb, srPro, srFrm, _
+                                               False, archAuto, True, srGateOff, srGateFrm, True) Then
+                                srCbUnw = GetLastX64UnwindInfo(srUnw)
+                                srNat = ArenaPublishMethod(selfMethods(i), m_buf, srCb, srGateOff, _
+                                                           srPro, srFrm, srGateFrm, srFakeEx, srUnw, srCbUnw)
+                            End If
+                            If srNat <> 0 And srFakeEx <> 0 Then
+                                pNatives(i) = srNat
+                                pFakeExs(i) = srFakeEx
+                                MemLongPtr(UnsignedAdd(pSelfSlots, i * PTR_SIZE)) = srNat
+                            Else
+                                pNatives(i) = 0: pFakeExs(i) = 0
+                                MemLongPtr(UnsignedAdd(pSelfSlots, i * PTR_SIZE)) = 0
+                                chgS = True
+                            End If
+                        End If
+                    End If
+                Next i
+            Loop
+            ArenaEndBatch
+
+            ' Permanently seal all arena blocks touched by this self-host wave as full so subsequent
+            ' waves and user compilations NEVER flip an active self-hosted RX code page back to RW (DEP/W^X)!
+            If m_pState <> 0 Then
+                Dim stSeal As PersistentArenaState
+                MemCopy VarPtr(stSeal), m_pState, LenB(stSeal)
+                Dim bSeal As Long
+                For bSeal = 0 To stSeal.blockCount - 1
+                    If GetBlockUsed(stSeal, bSeal) > 0 Then SetBlockUsed stSeal, bSeal, ARENA_BLOCK_SIZE
+                Next bSeal
+                stSeal.activeBlock = stSeal.blockCount
+                MemCopy m_pState, VarPtr(stSeal), LenB(stSeal)
+            End If
+
+            ' Activate wave via PatchVTableSlot (tracked in st.pPatches -> auto-restored on VBE Reset!).
+            ' Keep the 8 pLeafPage Emit* leaves patched on pLeafPage for VBA callers; pSelfSlots serves native callers!
+            VTableBeginBatch
+            For i = sFirst To sLast
+                If pNatives(i) <> 0 And pFakeExs(i) <> 0 And selfMethods(i).pRTMI <> 0 And selfMethods(i).pExHdr <> 0 Then
+                    If IsLeafPageEmitProc(selfMethods(i).methodName) Then
+                        totalActivated = totalActivated + 1
+                    ElseIf PatchVTableSlot(selfMethods(i).pRTMI, offExHdr, pFakeExs(i), selfMethods(i).pExHdr) Then
+                        totalActivated = totalActivated + 1
+                    End If
+                End If
+            Next i
+            VTableEndBatch
+NextSelfWave:
+        Next wave
+
+        m_optDisable = savedOptDis
+        ReleaseComObj pSelfTI
+        m_selfHostCount = totalActivated
+        m_selfHostMs = CLng((Timer - t0) * 1000#)
+        m_selfHostDone = True
+        m_inSelfHost = False
     #End If
 End Sub
 
@@ -20546,8 +21577,25 @@ Private Function InferWin32BasCalleeRetType(ByRef caller As JITMethodIR, _
         Exit Function
     End If
 
-    ' Obtain exact retType from current module siblings first (Fix 25 Win32: avoids 0x14 Sub/Func heuristic!),
-    ' then compiled .bas slots in m_cache, else lazy metadata, else original pExHdr byte scan.
+    ' Obtain exact retType from project-wide / current module siblings first (Fix 25 Win32: avoids 0x14 Sub/Func heuristic!),
+    ' then compiled + fallback .bas slots in m_cache, else lazy metadata, else original pExHdr byte scan.
+    If m_projSibMapCap > 0 Then
+        Dim projRet32 As JITTypeKind
+        If ProjSibMapLookup(pBasRtmi, projRet32) >= 0 Then
+            Select Case projRet32
+                Case tyVoid, tyVariant: InferWin32BasCalleeRetType = tyVoid: Exit Function
+                Case tyUI1:             InferWin32BasCalleeRetType = tyUI1:  Exit Function
+                Case tyI2, tyBool:      InferWin32BasCalleeRetType = tyI2:   Exit Function
+                Case tyR4:              InferWin32BasCalleeRetType = tyR4:   Exit Function
+                Case tyR8:              InferWin32BasCalleeRetType = tyR8:   Exit Function
+                Case tyCy:              InferWin32BasCalleeRetType = tyCy:   Exit Function
+                Case tyI4, tyBstr, tyPtr, tySafeArray
+                    InferWin32BasCalleeRetType = tyI4: Exit Function
+                Case tyUnsupported
+                    InferWin32BasCalleeRetType = defaultTk: Exit Function
+            End Select
+        End If
+    End If
     If m_curSibCount > 0 Then
         Dim sIdx32 As Long
         For sIdx32 = 0 To m_curSibCount - 1
@@ -20561,6 +21609,8 @@ Private Function InferWin32BasCalleeRetType(ByRef caller As JITMethodIR, _
                     Case tyCy:              InferWin32BasCalleeRetType = tyCy:   Exit Function
                     Case tyI4, tyBstr, tyPtr, tySafeArray
                         InferWin32BasCalleeRetType = tyI4: Exit Function
+                    Case tyUnsupported
+                        InferWin32BasCalleeRetType = defaultTk: Exit Function
                 End Select
                 Exit For
             End If
@@ -20580,9 +21630,42 @@ Private Function InferWin32BasCalleeRetType(ByRef caller As JITMethodIR, _
                 Case tyCy:              InferWin32BasCalleeRetType = tyCy:   Exit Function
                 Case tyI4, tyBstr, tyPtr, tySafeArray
                     InferWin32BasCalleeRetType = tyI4: Exit Function
+                Case tyUnsupported
+                    InferWin32BasCalleeRetType = defaultTk: Exit Function
             End Select
         End If
         pEx = m_cache(ci).slots(cs).origExHdr
+    End If
+    If pEx = 0 Then
+        ' Also consult uncompiled/fallback .bas slots in m_cache (RtmiMapFind only indexes isCompiled=True!)
+        ' so class methods calling fallback .bas procs (e.g. UDT-returning or MessageBox) get exact FUNCDESC
+        ' retType and never scan uninitialized 4-byte Excode alignment padding bytes.
+        Dim fbC32 As Long, fbS32 As Long
+        For fbC32 = 0 To m_cacheCount - 1
+            If m_cache(fbC32).inUse And m_cache(fbC32).isBasModule Then
+                For fbS32 = 0 To m_cache(fbC32).slotCount - 1
+                    If m_cache(fbC32).slots(fbS32).pRTMI = pBasRtmi Then
+                        If m_cache(fbC32).slots(fbS32).hasRetType Then
+                            Select Case m_cache(fbC32).slots(fbS32).retType
+                                Case tyVoid, tyVariant: InferWin32BasCalleeRetType = tyVoid: Exit Function
+                                Case tyUI1:             InferWin32BasCalleeRetType = tyUI1:  Exit Function
+                                Case tyI2, tyBool:      InferWin32BasCalleeRetType = tyI2:   Exit Function
+                                Case tyR4:              InferWin32BasCalleeRetType = tyR4:   Exit Function
+                                Case tyR8:              InferWin32BasCalleeRetType = tyR8:   Exit Function
+                                Case tyCy:              InferWin32BasCalleeRetType = tyCy:   Exit Function
+                                Case tyI4, tyBstr, tyPtr, tySafeArray
+                                    InferWin32BasCalleeRetType = tyI4: Exit Function
+                                Case tyUnsupported
+                                    InferWin32BasCalleeRetType = defaultTk: Exit Function
+                            End Select
+                        End If
+                        pEx = m_cache(fbC32).slots(fbS32).origExHdr
+                        Exit For
+                    End If
+                Next fbS32
+                If pEx <> 0 Then Exit For
+            End If
+        Next fbC32
     End If
     If pEx = 0 And m_pLazyMetaBase <> 0 Then
         Dim lzPIdx32 As Long: lzPIdx32 = FindLazyBasProcIdxByRtmi(pBasRtmi)
@@ -20630,6 +21713,7 @@ Private Function InferWin32BasCalleeRetType(ByRef caller As JITMethodIR, _
             End If
         End If
     End If
+    If defaultTk = tyVoid Then Exit Function
     If pEx = 0 Or Not IsReadableMem(pEx, 16) Then Exit Function
 
     Dim cbC As Long: cbC = ReadU16(UnsignedAdd(pEx, 8))
@@ -21879,7 +22963,8 @@ Private Function ReadBasModuleSignatures(ByVal moduleName As String, _
                                         Optional ByVal retainTypeInfo As Boolean = False, _
                                         Optional ByRef outOwnerTI As LongPtr = 0, _
                                         Optional ByVal filterRtmi As LongPtr = 0, _
-                                        Optional ByVal knownTiIdx As Long = -1) As Boolean
+                                        Optional ByVal knownTiIdx As Long = -1, _
+                                        Optional ByVal pKnownTLib As LongPtr = 0) As Boolean
     outCount = 0
     outModuleKey = 0
     outOwnerTI = 0
@@ -21889,7 +22974,14 @@ Private Function ReadBasModuleSignatures(ByVal moduleName As String, _
     Dim fcB As FastCallObj
     Dim pModTI As LongPtr: pModTI = 0
     If knownTiIdx >= 0 Then
-        Dim pFastTL As LongPtr: pFastTL = ObtainProjectTypeLib(contextObject)
+        Dim pFastTL As LongPtr
+        Dim releaseFastTL As Boolean: releaseFastTL = False
+        If pKnownTLib <> 0 Then
+            pFastTL = pKnownTLib
+        Else
+            pFastTL = ObtainProjectTypeLib(contextObject)
+            releaseFastTL = (pFastTL <> 0)
+        End If
         If pFastTL <> 0 Then
             If m_pFcVtbl <> 0 Then
                 fcB.isCom = 1: fcB.pTarget = pFastTL: fcB.oVft = 4 * PTR_SIZE: fcB.nArgs = 2
@@ -21903,7 +22995,7 @@ Private Function ReadBasModuleSignatures(ByVal moduleName As String, _
                 If DispCallFunc(pFastTL, 4 * PTR_SIZE, CC_STDCALL, vbLong, 2, fVt(0), fPArgs(0), fRet) <> 0 _
                    Or CLng(fRet) <> 0 Then pModTI = 0
             End If
-            ReleaseComObj pFastTL
+            If releaseFastTL Then ReleaseComObj pFastTL
         End If
     End If
     If pModTI = 0 Then pModTI = FindBasModuleTypeInfo(moduleName, contextObject)
@@ -22107,7 +23199,8 @@ End Function
 '*******************************************************************************
 Private Function EnsureColdBasModuleGlobals(ByVal pModCtx As LongPtr, _
                                            ByRef methods() As JITMethodIR, _
-                                           ByVal mCount As Long) As LongPtr
+                                           ByVal mCount As Long, _
+                                           Optional ByVal firstIdx As Long = 0) As LongPtr
     Dim pExisting As LongPtr: pExisting = GetBasModuleGlobalsBase(pModCtx)
     If pExisting <> 0 Then
         EnsureColdBasModuleGlobals = pExisting
@@ -22121,7 +23214,7 @@ Private Function EnsureColdBasModuleGlobals(ByVal pModCtx As LongPtr, _
 
     Dim maxOff As Long: maxOff = IIf(mCount = 1, 16384, 1024)
     Dim i As Long, k As Long
-    For i = 0 To mCount - 1
+    For i = firstIdx To firstIdx + mCount - 1
         #If Win64 Then
         If methods(i).pCode <> 0 And methods(i).cbCode >= 12 Then
             Dim pos As Long: pos = 0
@@ -22153,7 +23246,8 @@ Private Function EnumerateProjectBasModules(ByVal contextObject As Object, _
                                            ByRef outCount As Long, _
                                            Optional ByVal allowLazyCal As Boolean = False, _
                                            Optional ByRef outRetainedTLib As LongPtr = 0, _
-                                           Optional ByRef outTiCount As Long = 0) As Boolean
+                                           Optional ByRef outTiCount As Long = 0, _
+                                           Optional ByVal retainTypeLib As Boolean = False) As Boolean
     outCount = 0
     outRetainedTLib = 0
     outTiCount = 0
@@ -22249,7 +23343,7 @@ Private Function EnumerateProjectBasModules(ByVal contextObject As Object, _
         Erase m_enumClsNames
         Erase m_enumClsTiIdx
     End If
-    If allowLazyCal Then
+    If allowLazyCal Or retainTypeLib Then
         outRetainedTLib = pTLib
     Else
         ReleaseComObj pTLib
@@ -22333,6 +23427,30 @@ Private Function EnumerateProjectClasses(ByVal contextObject As Object, _
     EnumerateProjectClasses = True
 End Function
 
+Private Function ResolveClassVTableFromTypeInfo(ByVal pTI As LongPtr) As LongPtr
+    If pTI = 0 Or m_offTiDesc < 0 Or m_offDescModCtx < 0 Then Exit Function
+    CompileVbeComponentOnDemand pTI
+    Dim pVtFound As LongPtr: pVtFound = 0
+    ' Path 1: Calibrated [pTI + m_offTiDesc]->[+m_offDescModCtx]->[+m_offModClsVtbl] + bias
+    Dim pDesc As LongPtr: pDesc = 0
+    If IsReadableMem(UnsignedAdd(pTI, m_offTiDesc), PTR_SIZE) Then
+        pDesc = MemLongPtr(UnsignedAdd(pTI, m_offTiDesc))
+    End If
+    Dim pMod As LongPtr: pMod = 0
+    If pDesc <> 0 And (Not IsInVbe(pDesc)) And IsReadableMem(UnsignedAdd(pDesc, m_offDescModCtx), PTR_SIZE) Then
+        pMod = MemLongPtr(UnsignedAdd(pDesc, m_offDescModCtx))
+    End If
+    If (m_offModClsVtbl < 0 Or m_offModTearTbl < 0) And pMod <> 0 Then CalibrateClassOffsetsFromModCtx pMod, pTI
+    pVtFound = TryExtractClassVTableFromModCtx(pMod)
+    ' Path 2: Calibrated direct [pTI + m_offTiDirectMod]->[+m_offModClsVtbl] + bias
+    If pVtFound = 0 And m_offTiDirectMod >= 0 Then
+        If IsReadableMem(UnsignedAdd(pTI, m_offTiDirectMod), PTR_SIZE) Then
+            pVtFound = TryExtractClassVTableFromModCtx(MemLongPtr(UnsignedAdd(pTI, m_offTiDirectMod)))
+        End If
+    End If
+    ResolveClassVTableFromTypeInfo = pVtFound
+End Function
+
 Private Function ResolveClassTypeInfoAndVTable(ByVal className As String, _
                                               ByVal contextObject As Object, _
                                               ByRef outTI As LongPtr, _
@@ -22353,25 +23471,7 @@ Private Function ResolveClassTypeInfoAndVTable(ByVal className As String, _
         vArgs(0) = foundIdx: vtArgs(0) = vbLong: pArgs(0) = VarPtr(vArgs(0))
         vArgs(1) = VarPtr(pTI): vtArgs(1) = vbLongPtr: pArgs(1) = VarPtr(vArgs(1))
         If DispCallFunc(pTLib, 4 * PTR_SIZE, CC_STDCALL, vbLong, 2, vtArgs(0), pArgs(0), vRet) = 0 And pTI <> 0 Then
-            CompileVbeComponentOnDemand pTI
-            Dim pVtFound As LongPtr: pVtFound = 0
-            ' Path 1: Calibrated [pTI + m_offTiDesc]->[+m_offDescModCtx]->[+m_offModClsVtbl] + bias
-            Dim pDesc As LongPtr: pDesc = 0
-            If IsReadableMem(UnsignedAdd(pTI, m_offTiDesc), PTR_SIZE) Then
-                pDesc = MemLongPtr(UnsignedAdd(pTI, m_offTiDesc))
-            End If
-            Dim pMod As LongPtr: pMod = 0
-            If pDesc <> 0 And (Not IsInVbe(pDesc)) And IsReadableMem(UnsignedAdd(pDesc, m_offDescModCtx), PTR_SIZE) Then
-                pMod = MemLongPtr(UnsignedAdd(pDesc, m_offDescModCtx))
-            End If
-            If (m_offModClsVtbl < 0 Or m_offModTearTbl < 0) And pMod <> 0 Then CalibrateClassOffsetsFromModCtx pMod, pTI
-            pVtFound = TryExtractClassVTableFromModCtx(pMod)
-            ' Path 2: Calibrated direct [pTI + m_offTiDirectMod]->[+m_offModClsVtbl] + bias
-            If pVtFound = 0 And m_offTiDirectMod >= 0 Then
-                If IsReadableMem(UnsignedAdd(pTI, m_offTiDirectMod), PTR_SIZE) Then
-                    pVtFound = TryExtractClassVTableFromModCtx(MemLongPtr(UnsignedAdd(pTI, m_offTiDirectMod)))
-                End If
-            End If
+            Dim pVtFound As LongPtr: pVtFound = ResolveClassVTableFromTypeInfo(pTI)
             If pVtFound <> 0 Then
                 outTI = pTI
                 outVTable = pVtFound
@@ -23790,8 +24890,17 @@ Private Sub AppendEligibleFriendSlots(ByVal pDisp As LongPtr, _
         ownsTI = True
     End If
 
-    vArgs(0) = VarPtr(pTA): vtArgs(0) = vbLongPtr: pArgs(0) = VarPtr(vArgs(0))
-    If DispCallFunc(pTI, 3 * PTR_SIZE, CC_STDCALL, vbLong, 1, vtArgs(0), pArgs(0), vRet) <> 0 Or CLng(vRet) <> 0 Or pTA = 0 Then
+    Dim fcF As FastCallObj, useFcF As Boolean: useFcF = (m_pFcVtbl <> 0)
+    Dim gotTAF As Boolean: gotTAF = False
+    If useFcF Then
+        fcF.isCom = 1: fcF.pTarget = pTI: fcF.oVft = 3 * PTR_SIZE: fcF.nArgs = 1: fcF.a0 = VarPtr(pTA)
+        InvokeFastCall fcF
+        gotTAF = (MemLong(VarPtr(fcF.retVal)) = 0 And pTA <> 0)
+    Else
+        vArgs(0) = VarPtr(pTA): vtArgs(0) = vbLongPtr: pArgs(0) = VarPtr(vArgs(0))
+        gotTAF = (DispCallFunc(pTI, 3 * PTR_SIZE, CC_STDCALL, vbLong, 1, vtArgs(0), pArgs(0), vRet) = 0 And CLng(vRet) = 0 And pTA <> 0)
+    End If
+    If Not gotTAF Then
         If ownsTI Then ReleaseComObj pTI
         Exit Sub
     End If
@@ -23805,26 +24914,44 @@ Private Sub AppendEligibleFriendSlots(ByVal pDisp As LongPtr, _
     Dim i As Long
     For i = 0 To ta.cFuncs - 1
         Dim pFD As LongPtr: pFD = 0
-        vArgs(0) = i: vtArgs(0) = vbLong: pArgs(0) = VarPtr(vArgs(0))
-        vArgs(1) = VarPtr(pFD): vtArgs(1) = vbLongPtr: pArgs(1) = VarPtr(vArgs(1))
-        If DispCallFunc(pTI, 5 * PTR_SIZE, CC_STDCALL, vbLong, 2, vtArgs(0), pArgs(0), vRet) = 0 Then
-            If CLng(vRet) = 0 And pFD <> 0 Then
-                Dim fd As FUNCDESC_UDT
-                MemCopy VarPtr(fd), pFD, LenB(fd)
-                Dim sIdx As Long: sIdx = fd.oVft \ PTR_SIZE
-                If sIdx >= 0 And sIdx <= 511 Then tiSeen(sIdx) = True
+        Dim gotFDF As Boolean: gotFDF = False
+        If useFcF Then
+            fcF.oVft = 5 * PTR_SIZE: fcF.nArgs = 2: fcF.a0 = i: fcF.a1 = VarPtr(pFD)
+            InvokeFastCall fcF
+            gotFDF = (MemLong(VarPtr(fcF.retVal)) = 0 And pFD <> 0)
+        Else
+            vArgs(0) = i: vtArgs(0) = vbLong: pArgs(0) = VarPtr(vArgs(0))
+            vArgs(1) = VarPtr(pFD): vtArgs(1) = vbLongPtr: pArgs(1) = VarPtr(vArgs(1))
+            gotFDF = (DispCallFunc(pTI, 5 * PTR_SIZE, CC_STDCALL, vbLong, 2, vtArgs(0), pArgs(0), vRet) = 0 And CLng(vRet) = 0 And pFD <> 0)
+        End If
+        If gotFDF Then
+            Dim fd As FUNCDESC_UDT
+            MemCopy VarPtr(fd), pFD, LenB(fd)
+            Dim sIdx As Long: sIdx = fd.oVft \ PTR_SIZE
+            If sIdx >= 0 And sIdx <= 511 Then tiSeen(sIdx) = True
+            If useFcF Then
+                fcF.oVft = 20 * PTR_SIZE: fcF.nArgs = 1: fcF.a0 = pFD: InvokeFastCall fcF
+            Else
                 vArgs(0) = pFD: vtArgs(0) = vbLongPtr: pArgs(0) = VarPtr(vArgs(0))
                 DispCallFunc pTI, 20 * PTR_SIZE, CC_STDCALL, vbEmpty, 1, vtArgs(0), pArgs(0), vRet
             End If
         End If
     Next i
 
-    vArgs(0) = pTA: vtArgs(0) = vbLongPtr: pArgs(0) = VarPtr(vArgs(0))
-    DispCallFunc pTI, 19 * PTR_SIZE, CC_STDCALL, vbEmpty, 1, vtArgs(0), pArgs(0), vRet
+    If useFcF Then
+        fcF.oVft = 19 * PTR_SIZE: fcF.nArgs = 1: fcF.a0 = pTA: InvokeFastCall fcF
+    Else
+        vArgs(0) = pTA: vtArgs(0) = vbLongPtr: pArgs(0) = VarPtr(vArgs(0))
+        DispCallFunc pTI, 19 * PTR_SIZE, CC_STDCALL, vbEmpty, 1, vtArgs(0), pArgs(0), vRet
+    End If
     If ownsTI Then ReleaseComObj pTI
 
     Dim maxSlot As Long: maxSlot = (cbVft \ PTR_SIZE) - 1
     If maxSlot > 511 Then maxSlot = 511
+
+    ' Exponential capacity growth avoids O(N^2) ReDim Preserve deep-copying on huge classes (e.g. 600+ Friend/Private slots)
+    Dim outCap As Long: outCap = outCount
+    Dim grewArr As Boolean: grewArr = False
 
     Dim emptyCand As JITMethodIR
     Dim cand As JITMethodIR
@@ -23861,10 +24988,15 @@ Private Sub AppendEligibleFriendSlots(ByVal pDisp As LongPtr, _
                 If Not dupRtmi Then
                     DecodeMethodToIR cand, pDisp, pVTable, origStubOVfts, origStubAddrs, origStubCount, origExHdrAddrs, pOwnerTypeInfo:=pExplicitTI
                     If cand.isEligible And (Not cand.hasBreakpoint) Then
-                        If outCount = 0 Then
-                            ReDim outMethods(0 To 0)
-                        Else
-                            ReDim Preserve outMethods(0 To outCount)
+                        If outCount >= outCap Then
+                            Dim nextCap As Long: nextCap = IIf(outCap < 16, 16, outCap * 2)
+                            If outCount = 0 Then
+                                ReDim outMethods(0 To nextCap - 1)
+                            Else
+                                ReDim Preserve outMethods(0 To nextCap - 1)
+                            End If
+                            outCap = nextCap
+                            grewArr = True
                         End If
                         outMethods(outCount) = cand
                         outCount = outCount + 1
@@ -23873,6 +25005,9 @@ Private Sub AppendEligibleFriendSlots(ByVal pDisp As LongPtr, _
             End If
         End If
     Next slot
+    If grewArr And outCount > 0 And outCap <> outCount Then
+        ReDim Preserve outMethods(0 To outCount - 1)
+    End If
 End Sub
 
 Private Function GetExcodeStepBytes(ByVal pCode As LongPtr, _
@@ -24645,86 +25780,133 @@ Private Sub AppendImplementedInterfaceSlotsByTypeInfo(ByVal pOwnerTI As LongPtr,
     Dim pTLib As LongPtr: pTLib = ObtainTypeLibFromOwnerTI(pOwnerTI)
     If pTLib = 0 Then Exit Sub
 
+    Dim fcI As FastCallObj, useFcI As Boolean: useFcI = (m_pFcVtbl <> 0)
     Dim vArgs(0 To 4) As Variant, pArgs(0 To 4) As LongPtr, vtArgs(0 To 4) As Integer, vRet As Variant
     Dim tiCount As Long: tiCount = 0
-    If DispCallFunc(pTLib, 3 * PTR_SIZE, CC_STDCALL, vbLong, 0, vtArgs(0), pArgs(0), vRet) = 0 Then
+    If useFcI Then
+        fcI.isCom = 1: fcI.pTarget = pTLib: fcI.oVft = 3 * PTR_SIZE: fcI.nArgs = 0
+        InvokeFastCall fcI
+        tiCount = MemLong(VarPtr(fcI.retVal))
+    ElseIf DispCallFunc(pTLib, 3 * PTR_SIZE, CC_STDCALL, vbLong, 0, vtArgs(0), pArgs(0), vRet) = 0 Then
         tiCount = CLng(vRet)
     End If
 
+    Dim remTears As Long: remTears = tearCnt
     Dim tIdx As Long
     For tIdx = 0 To tiCount - 1
+        If remTears <= 0 Then Exit For
         Dim tKind As Long: tKind = -1
-        vArgs(0) = tIdx: vtArgs(0) = vbLong: pArgs(0) = VarPtr(vArgs(0))
-        vArgs(1) = VarPtr(tKind): vtArgs(1) = vbLongPtr: pArgs(1) = VarPtr(vArgs(1))
-        If DispCallFunc(pTLib, 5 * PTR_SIZE, CC_STDCALL, vbLong, 2, vtArgs(0), pArgs(0), vRet) = 0 And CLng(vRet) = 0 Then
-            If tKind = TKIND_VBECLASS_C Or tKind = TKIND_COCLASS_C Or tKind = TKIND_INTERFACE_C Or tKind = TKIND_DISPATCH_C Then
-                Dim pIfaceTI As LongPtr: pIfaceTI = 0
+        Dim okKindI As Boolean: okKindI = False
+        If useFcI Then
+            fcI.isCom = 1: fcI.pTarget = pTLib: fcI.oVft = 5 * PTR_SIZE: fcI.nArgs = 2
+            fcI.a0 = tIdx: fcI.a1 = VarPtr(tKind)
+            InvokeFastCall fcI
+            okKindI = (MemLong(VarPtr(fcI.retVal)) = 0)
+        Else
+            vArgs(0) = tIdx: vtArgs(0) = vbLong: pArgs(0) = VarPtr(vArgs(0))
+            vArgs(1) = VarPtr(tKind): vtArgs(1) = vbLongPtr: pArgs(1) = VarPtr(vArgs(1))
+            okKindI = (DispCallFunc(pTLib, 5 * PTR_SIZE, CC_STDCALL, vbLong, 2, vtArgs(0), pArgs(0), vRet) = 0 And CLng(vRet) = 0)
+        End If
+        If okKindI And (tKind = TKIND_VBECLASS_C Or tKind = TKIND_COCLASS_C Or tKind = TKIND_INTERFACE_C Or tKind = TKIND_DISPATCH_C) Then
+            Dim pIfaceTI As LongPtr: pIfaceTI = 0
+            If useFcI Then
+                fcI.isCom = 1: fcI.pTarget = pTLib: fcI.oVft = 4 * PTR_SIZE: fcI.nArgs = 2
+                fcI.a0 = tIdx: fcI.a1 = VarPtr(pIfaceTI)
+                InvokeFastCall fcI
+                If MemLong(VarPtr(fcI.retVal)) <> 0 Then pIfaceTI = 0
+            Else
                 vArgs(0) = tIdx: vtArgs(0) = vbLong: pArgs(0) = VarPtr(vArgs(0))
                 vArgs(1) = VarPtr(pIfaceTI): vtArgs(1) = vbLongPtr: pArgs(1) = VarPtr(vArgs(1))
                 Call DispCallFunc(pTLib, 4 * PTR_SIZE, CC_STDCALL, vbLong, 2, vtArgs(0), pArgs(0), vRet)
-                If pIfaceTI <> 0 Then
-                    CompileVbeComponentOnDemand pIfaceTI
-                    Dim pFinalTA As LongPtr: pFinalTA = 0
+            End If
+            If pIfaceTI <> 0 Then
+                CompileVbeComponentOnDemand pIfaceTI
+                Dim pFinalTA As LongPtr: pFinalTA = 0
+                Dim gotIfTA As Boolean: gotIfTA = False
+                If useFcI Then
+                    fcI.isCom = 1: fcI.pTarget = pIfaceTI: fcI.oVft = 3 * PTR_SIZE: fcI.nArgs = 1: fcI.a0 = VarPtr(pFinalTA)
+                    InvokeFastCall fcI
+                    gotIfTA = (MemLong(VarPtr(fcI.retVal)) = 0 And pFinalTA <> 0)
+                Else
                     vArgs(0) = VarPtr(pFinalTA): vtArgs(0) = vbLongPtr: pArgs(0) = VarPtr(vArgs(0))
-                    If DispCallFunc(pIfaceTI, 3 * PTR_SIZE, CC_STDCALL, vbLong, 1, vtArgs(0), pArgs(0), vRet) = 0 _
-                       And CLng(vRet) = 0 And pFinalTA <> 0 Then
-                        Dim finalTa As TYPEATTR_HDR
-                        MemCopy VarPtr(finalTa), pFinalTA, LenB(finalTa)
+                    gotIfTA = (DispCallFunc(pIfaceTI, 3 * PTR_SIZE, CC_STDCALL, vbLong, 1, vtArgs(0), pArgs(0), vRet) = 0 _
+                               And CLng(vRet) = 0 And pFinalTA <> 0)
+                End If
+                If gotIfTA Then
+                    Dim finalTa As TYPEATTR_HDR
+                    MemCopy VarPtr(finalTa), pFinalTA, LenB(finalTa)
+                    If useFcI Then
+                        fcI.oVft = 19 * PTR_SIZE: fcI.nArgs = 1: fcI.a0 = pFinalTA: InvokeFastCall fcI
+                    Else
                         vArgs(0) = pFinalTA: vtArgs(0) = vbLongPtr: pArgs(0) = VarPtr(vArgs(0))
                         Call DispCallFunc(pIfaceTI, 19 * PTR_SIZE, CC_STDCALL, vbEmpty, 1, vtArgs(0), pArgs(0), vRet)
+                    End If
 
-                        Dim mIdx As Long: mIdx = -1
-                        Dim tk As Long
-                        For tk = 0 To tearCnt - 1
-                            If GuidBytesMatch(VarPtr(finalTa), tearIids(tk)) Then
-                                mIdx = tk
-                                Exit For
-                            End If
-                        Next tk
+                    Dim mIdx As Long: mIdx = -1
+                    Dim tk As Long
+                    For tk = 0 To tearCnt - 1
+                        If GuidBytesMatch(VarPtr(finalTa), tearIids(tk)) Then
+                            mIdx = tk
+                            Exit For
+                        End If
+                    Next tk
 
-                        If mIdx >= 0 Then
-                            Dim ifaceName As String: ifaceName = TypeInfoName(pIfaceTI)
-                            If Left$(ifaceName, 1) = "_" And Len(ifaceName) > 1 Then ifaceName = Mid$(ifaceName, 2)
-                            If Len(ifaceName) > 0 Then
-                                Dim pTearVtbl As LongPtr: pTearVtbl = tearVtbls(mIdx)
-                                Dim tearDelta As Long: tearDelta = tearDeltas(mIdx)
-                                Dim minUserOVft As Long: minUserOVft = IIf(finalTa.typekind = TKIND_INTERFACE_C And finalTa.cbSizeVft < 7 * PTR_SIZE, 3 * PTR_SIZE, 7 * PTR_SIZE)
-                                Dim fIdx As Long
-                                For fIdx = 0 To CLng(finalTa.cFuncs) - 1
-                                    Dim pFD As LongPtr: pFD = 0
+                    If mIdx >= 0 Then
+                        Dim ifaceName As String: ifaceName = TypeInfoName(pIfaceTI)
+                        If Left$(ifaceName, 1) = "_" And Len(ifaceName) > 1 Then ifaceName = Mid$(ifaceName, 2)
+                        If Len(ifaceName) > 0 Then
+                            Dim pTearVtbl As LongPtr: pTearVtbl = tearVtbls(mIdx)
+                            Dim tearDelta As Long: tearDelta = tearDeltas(mIdx)
+                            Dim minUserOVft As Long: minUserOVft = IIf(finalTa.typekind = TKIND_INTERFACE_C And finalTa.cbSizeVft < 7 * PTR_SIZE, 3 * PTR_SIZE, 7 * PTR_SIZE)
+                            Dim fIdx As Long
+                            For fIdx = 0 To CLng(finalTa.cFuncs) - 1
+                                Dim pFD As LongPtr: pFD = 0
+                                Dim gotIfFD As Boolean: gotIfFD = False
+                                If useFcI Then
+                                    fcI.isCom = 1: fcI.pTarget = pIfaceTI: fcI.oVft = 5 * PTR_SIZE: fcI.nArgs = 2
+                                    fcI.a0 = fIdx: fcI.a1 = VarPtr(pFD)
+                                    InvokeFastCall fcI
+                                    gotIfFD = (MemLong(VarPtr(fcI.retVal)) = 0 And pFD <> 0)
+                                Else
                                     vArgs(0) = fIdx: vtArgs(0) = vbLong: pArgs(0) = VarPtr(vArgs(0))
                                     vArgs(1) = VarPtr(pFD): vtArgs(1) = vbLongPtr: pArgs(1) = VarPtr(vArgs(1))
-                                    If DispCallFunc(pIfaceTI, 5 * PTR_SIZE, CC_STDCALL, vbLong, 2, vtArgs(0), pArgs(0), vRet) = 0 And pFD <> 0 Then
-                                        Dim fd As FUNCDESC_UDT
-                                        MemCopy VarPtr(fd), pFD, LenB(fd)
-                                        If fd.oVft >= minUserOVft And (fd.wFuncFlags And FUNCFLAG_FRESTRICTED) = 0 Then
-                                            Dim mTear As JITMethodIR
-                                            Dim emptyMTear As JITMethodIR
-                                            mTear = emptyMTear
-                                            ParseFuncDesc pIfaceTI, pTearVtbl, fd, mTear, False
-                                            mTear.methodName = ifaceName & "_" & mTear.methodName
-                                            mTear.pTearVTable = pTearVtbl
-                                            mTear.tearDelta = tearDelta
-                                            PopulateMethodCodePointers mTear
-                                            DecodeMethodToIR mTear, 0, pPrimaryVTable, pOwnerTypeInfo:=pOwnerTI
-                                            If outCount = 0 Then
-                                                ReDim outMethods(0 To 0)
-                                            Else
-                                                ReDim Preserve outMethods(0 To outCount)
-                                            End If
-                                            outMethods(outCount) = mTear
-                                            outCount = outCount + 1
+                                    gotIfFD = (DispCallFunc(pIfaceTI, 5 * PTR_SIZE, CC_STDCALL, vbLong, 2, vtArgs(0), pArgs(0), vRet) = 0 And pFD <> 0)
+                                End If
+                                If gotIfFD Then
+                                    Dim fd As FUNCDESC_UDT
+                                    MemCopy VarPtr(fd), pFD, LenB(fd)
+                                    If fd.oVft >= minUserOVft And (fd.wFuncFlags And FUNCFLAG_FRESTRICTED) = 0 Then
+                                        Dim mTear As JITMethodIR
+                                        Dim emptyMTear As JITMethodIR
+                                        mTear = emptyMTear
+                                        ParseFuncDesc pIfaceTI, pTearVtbl, fd, mTear, False
+                                        mTear.methodName = ifaceName & "_" & mTear.methodName
+                                        mTear.pTearVTable = pTearVtbl
+                                        mTear.tearDelta = tearDelta
+                                        PopulateMethodCodePointers mTear
+                                        DecodeMethodToIR mTear, 0, pPrimaryVTable, pOwnerTypeInfo:=pOwnerTI
+                                        If outCount = 0 Then
+                                            ReDim outMethods(0 To 0)
+                                        Else
+                                            ReDim Preserve outMethods(0 To outCount)
                                         End If
+                                        outMethods(outCount) = mTear
+                                        outCount = outCount + 1
+                                    End If
+                                    If useFcI Then
+                                        fcI.oVft = 20 * PTR_SIZE: fcI.nArgs = 1: fcI.a0 = pFD: InvokeFastCall fcI
+                                    Else
                                         vArgs(0) = pFD: vtArgs(0) = vbLongPtr: pArgs(0) = VarPtr(vArgs(0))
                                         Call DispCallFunc(pIfaceTI, 20 * PTR_SIZE, CC_STDCALL, vbEmpty, 1, vtArgs(0), pArgs(0), vRet)
                                     End If
-                                Next fIdx
-                                tearIids(mIdx) = 0
-                            End If
+                                End If
+                            Next fIdx
+                            tearIids(mIdx) = 0
+                            remTears = remTears - 1
                         End If
                     End If
-                    ReleaseComObj pIfaceTI
                 End If
+                ReleaseComObj pIfaceTI
             End If
         End If
     Next tIdx
@@ -26411,7 +27593,11 @@ Private Sub DecodeMethodToIR(ByRef m As JITMethodIR, _
                     If CompiledBasCallsVba(pCalleeRtmi) Then m.callsVba = True
                 Else
                     Dim matchedSib As Long: matchedSib = -1
-                    If siblingCount > 0 Then
+                    Dim sibSlotsPtr As LongPtr: sibSlotsPtr = pSiblingSlotsBase
+                    If m_projSibMapCap > 0 Then
+                        matchedSib = ProjSibMapLookup(pCalleeRtmi)
+                        If matchedSib >= 0 Then sibSlotsPtr = m_projSibSlotsBase
+                    ElseIf siblingCount > 0 Then
                         Dim sb As Long
                         For sb = 0 To siblingCount - 1
                             If siblingRtmis(sb) = pCalleeRtmi Then
@@ -26422,9 +27608,9 @@ Private Sub DecodeMethodToIR(ByRef m As JITMethodIR, _
                     End If
                     If matchedSib >= 0 Then
                         inst.valBits64Lo = matchedSib
-                        If pSiblingSlotsBase <> 0 Then
+                        If sibSlotsPtr <> 0 Then
                             inst.srcType = tyPtr
-                            inst.targetAddr = UnsignedAdd(pSiblingSlotsBase, matchedSib * PTR_SIZE)
+                            inst.targetAddr = UnsignedAdd(sibSlotsPtr, matchedSib * PTR_SIZE)
                         Else
                             ' Disassemble / x86 preview mode without live arena slots
                             inst.srcType = tyVoid
@@ -28397,7 +29583,7 @@ Private Sub TryInlineSiblingAndCrossLeafCalls(ByRef caller As JITMethodIR, _
             If caller.insts(i).srcType = tyPtr And sibCount > 0 Then
                 Dim sIdx As Long: sIdx = caller.insts(i).valBits64Lo
                 If sIdx >= 0 And sIdx < sibCount Then
-                    If sIdx <> caller.slotIndex Or (Not caller.isBasProc) Then
+                    If sibMethods(sIdx).pRTMI <> caller.pRTMI Or (Not caller.isBasProc) Then
                         If IsEligibleLeafForInline(sibMethods(sIdx)) Then
                             leaf = sibMethods(sIdx)
                             haveLeaf = True
@@ -30393,10 +31579,11 @@ End Function
 
 Private Function AllocColdStaticBlockForModuleSlot(ByRef methods() As JITMethodIR, _
                                                    ByVal mCount As Long, _
-                                                   ByVal slotKey As Long) As LongPtr
+                                                   ByVal slotKey As Long, _
+                                                   Optional ByVal firstIdx As Long = 0) As LongPtr
     Dim maxOff As Long: maxOff = IIf(mCount = 1, 16384, 1024)
     Dim mi As Long, k As Long
-    For mi = 0 To mCount - 1
+    For mi = firstIdx To firstIdx + mCount - 1
         For k = 0 To methods(mi).instCount - 2
             If methods(mi).insts(k).op = irRfLdOff And methods(mi).insts(k).srcType = tyI2 _
                And methods(mi).insts(k).arg1 = 0 And methods(mi).insts(k).arg2 = slotKey Then
@@ -30409,7 +31596,7 @@ Private Function AllocColdStaticBlockForModuleSlot(ByRef methods() As JITMethodI
     maxOff = (maxOff + 63) And Not 63
     Dim pBlk As LongPtr: pBlk = ArenaAllocMetaBlock(maxOff)
     If pBlk <> 0 Then
-        For mi = 0 To mCount - 1
+        For mi = firstIdx To firstIdx + mCount - 1
             For k = 0 To methods(mi).instCount - 1
                 If methods(mi).insts(k).op = irRfLdOff And methods(mi).insts(k).srcType = tyI2 _
                    And methods(mi).insts(k).arg1 = 0 And methods(mi).insts(k).arg2 = slotKey Then
@@ -30553,6 +31740,10 @@ Private Sub ReadFixedArraysFromExHdr(ByRef m As JITMethodIR)
                                 End If
                             End If
                             Dim dimsOk As Boolean: dimsOk = vtOk
+                            Dim dDup As Long
+                            For dDup = 0 To m.fixedArrCount - 1
+                                If m.fixedArrs(dDup).frameOff = candFrameOff Then dimsOk = False: Exit For
+                            Next dDup
                             Dim dChk As Long
                             For dChk = 0 To cDims - 1
                                 If Not dimsOk Then Exit For
@@ -33361,7 +34552,27 @@ Private Function CompileMethodIR(ByRef m As JITMethodIR, _
         m_lastCgError = "RuntimeHelperPage alloc failed"
         Exit Function
     End If
-    EnsureEmitBufCap 262143
+    EnsureEmitBufCap 524287
+    CompileMethodIR = CompileMethodIRCore(m, outCode, outCodeSize, outX64PrologueSize, outX64FrameAlloc, _
+                                          emitVbeGate, outVbeGateOffset, outGateFrameAlloc, skipCopyOut)
+    Exit Function
+Fail:
+    m_inMethodBody = False
+    If Err.Number <> 0 Then
+        m_lastCgError = m_lastCgError & " [Err " & Err.Number & ": " & Err.Description & "]"
+    End If
+    CompileMethodIR = False
+End Function
+
+Private Function CompileMethodIRCore(ByRef m As JITMethodIR, _
+                                     ByRef outCode() As Byte, _
+                                     ByRef outCodeSize As Long, _
+                                     ByRef outX64PrologueSize As Long, _
+                                     ByRef outX64FrameAlloc As Long, _
+                                     ByVal emitVbeGate As Boolean, _
+                                     ByRef outVbeGateOffset As Long, _
+                                     ByRef outGateFrameAlloc As Long, _
+                                     ByVal skipCopyOut As Boolean) As Boolean
 
     If Not m_isX64 Then
         If HasUnsupportedX86Op(m) Then Exit Function
@@ -34480,7 +35691,11 @@ Private Function CompileMethodIR(ByRef m As JITMethodIR, _
                 If m.insts(idx).arg2 < 0 Then UnmarkDispEmptyVar BpDisp(m.insts(idx).arg2)
             End If
         End If
-        If LenB(m_cgInvariantErr) > 0 Then
+        If m_bufOvf <> 0 Then
+        m_lastCgError = "Invariant: emit buffer overflow"
+        Exit Function
+    End If
+    If LenB(m_cgInvariantErr) > 0 Then
             m_skipNextFpInf = False
             m_lastCgError = "Invariant: " & m_cgInvariantErr
             GoTo Fail
@@ -34686,14 +35901,11 @@ NextIterKeepEmpty:
         m_lastUnwindSize = 0
     End If
     m_lastCgError = ""
-    CompileMethodIR = True
+    CompileMethodIRCore = True
     Exit Function
 Fail:
     m_inMethodBody = False
-    If Err.Number <> 0 Then
-        m_lastCgError = m_lastCgError & " [Err " & Err.Number & ": " & Err.Description & "]"
-    End If
-    CompileMethodIR = False
+    CompileMethodIRCore = False
 End Function
 
 Private Function FormatCgFallbackStatus(ByVal prefix As String) As String
@@ -50619,6 +51831,10 @@ UninitBuf:
 End Sub
 
 Private Sub EnsureEmitBufCap(ByVal minCap As Long)
+    If m_bufCap >= minCap And m_pBufData <> 0 Then
+        m_bufOvf = 0
+        Exit Sub
+    End If
     If m_bufCap < minCap Then
         m_bufCap = minCap
         ReDim m_buf(0 To m_bufCap)
