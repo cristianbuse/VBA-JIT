@@ -39,7 +39,7 @@ Compiles (or lazily arms) all eligible modules and classes in the VBA project. E
 | `excludeModulesCsv` | `""` | Comma-separated list of module or class names to skip (case-insensitive), e.g. `"LegacyMod,DebugHelper"`. `LibNativeJIT` always skips itself automatically. |
 | `includeDocuments` | `True` | Include Office document modules (`ThisWorkbook`, worksheet modules, `ThisDocument`, etc.). |
 | `includeClasses` | `True` | Include `.cls` class modules and UserForms. |
-| `lazy` | `True` | When `True`, arms procedures in milliseconds (~50–100 ms even on 85k-LOC workbooks) and compiles each procedure on its first call on **both x64 and x32**; set `False` to compile all eligible procedures eagerly upfront. |
+| `lazy` | `True` | When `True`, arms procedures in milliseconds (`~31–100 ms` even on 85k-LOC workbooks) and compiles each procedure on its first call on **both x64 and x32**; set `False` to run fast single-pass eager compilation upfront (`~2.6 s` cold / `~1.35 s` warm on x64 for an 85k-LOC / 3,072-proc workbook). |
 
 **Returns:** Total number of procedures compiled (or armed when `lazy:=True`).
 
