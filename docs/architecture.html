@@ -1,0 +1,656 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VBA-JIT (LibNativeJIT.bas) — Architecture Diagram</title>
+  <style>
+    :root {
+      --bg: #0f1117;
+      --surface: #171a23;
+      --surface-2: #1e2230;
+      --border: #2c3245;
+      --text: #e8ecf5;
+      --muted: #98a2b8;
+      --primary: #4f8cff;
+      --primary-fg: #ffffff;
+      --c1: #4f8cff;
+      --c2: #38bdf8;
+      --c3: #a78bfa;
+      --c4: #f59e0b;
+      --c5: #f472b6;
+      --c6: #2dd4bf;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+    }
+    html.light {
+      --bg: #f6f8fc;
+      --surface: #ffffff;
+      --surface-2: #f1f4fa;
+      --border: #d5dce8;
+      --text: #161b26;
+      --muted: #525d73;
+      --primary: #2563eb;
+      --primary-fg: #ffffff;
+      --c1: #2563eb;
+      --c2: #0284c7;
+      --c3: #7c3aed;
+      --c4: #d97706;
+      --c5: #db2777;
+      --c6: #0d9488;
+      --ok: #16a34a;
+      --warn: #d97706;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px 28px 44px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      line-height: 1.5;
+    }
+    .wrap {
+      max-width: 1440px;
+      margin: 0 auto;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding-bottom: 18px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 20px;
+    }
+    h1 {
+      margin: 0;
+      font-size: 22px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+    .subtitle {
+      margin: 4px 0 0;
+      font-size: 13.5px;
+      color: var(--muted);
+    }
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    button {
+      font: inherit;
+      font-size: 13.5px;
+      font-weight: 500;
+      padding: 8px 14px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      cursor: pointer;
+      transition: background 0.14s, border-color 0.14s, color 0.14s;
+    }
+    button:hover { border-color: var(--primary); }
+    button.active {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: var(--primary-fg);
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 20px 22px;
+      margin-bottom: 20px;
+    }
+    .card-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+    .card-title {
+      font-size: 16px;
+      font-weight: 700;
+      margin: 0;
+    }
+    .card-hint {
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .svg-wrap {
+      width: 100%;
+      overflow-x: auto;
+    }
+    svg {
+      width: 100%;
+      min-width: 1080px;
+      height: auto;
+      display: block;
+      user-select: none;
+    }
+    .node-fo {
+      overflow: visible;
+    }
+    .node-card {
+      width: 100%;
+      height: 100%;
+      border-radius: 10px;
+      background: var(--surface-2);
+      border: 1.5px solid var(--border);
+      border-top: 6px solid var(--accent);
+      padding: 10px 14px 10px;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      justify-content: flex-start;
+      transition: border-color 0.14s, box-shadow 0.14s, filter 0.14s;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+    }
+    .node-card:hover {
+      border-color: var(--accent);
+      filter: brightness(1.03);
+    }
+    .node-card.selected {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px var(--accent);
+    }
+    .node-badge {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--accent);
+      line-height: 1.25;
+      margin-bottom: 2px;
+    }
+    .node-title {
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--text);
+      line-height: 1.25;
+      margin-bottom: 7px;
+    }
+    .node-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .node-list li {
+      font-size: 12.2px;
+      line-height: 1.32;
+      color: var(--muted);
+      padding-left: 11px;
+      position: relative;
+      overflow-wrap: break-word;
+    }
+    .node-list li::before {
+      content: "•";
+      position: absolute;
+      left: 0;
+      color: var(--accent);
+      font-weight: 700;
+    }
+    .detail-panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 20px 24px;
+      display: grid;
+      grid-template-columns: auto 1fr;
+      gap: 12px 18px;
+      align-items: start;
+    }
+    .badge {
+      display: inline-block;
+      padding: 4px 10px;
+      border-radius: 6px;
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 13px;
+      font-weight: 700;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      white-space: nowrap;
+    }
+    .detail-title {
+      font-size: 17px;
+      font-weight: 700;
+      margin: 0 0 6px;
+    }
+    .detail-body {
+      font-size: 14.5px;
+      color: var(--muted);
+      margin: 0 0 10px;
+    }
+    .detail-syms {
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 12.5px;
+      color: var(--text);
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 12px;
+      display: inline-block;
+    }
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 12px;
+      margin-top: 20px;
+    }
+    .stat {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 16px;
+    }
+    .stat-k { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .stat-v { font-size: 15px; font-weight: 700; margin-top: 2px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div>
+        <h1>VBA-JIT (<code>src/LibNativeJIT.bas</code>) Architecture</h1>
+        <p class="subtitle">Pure-VBA single-module runtime JIT compiler for 64-bit &amp; 32-bit Office (Win64 x64 &amp; Win32 x86)</p>
+      </div>
+      <div class="controls">
+        <button id="btn-pipeline" class="active" onclick="setView('pipeline')">1. Compile Pipeline</button>
+        <button id="btn-dispatch" onclick="setView('dispatch')">2. Lazy vs Eager Dispatch</button>
+        <button id="btn-safety" onclick="setView('safety')">3. W^X &amp; VBE Reset Safety</button>
+        <button id="btn-all" onclick="setView('all')">All 3 Views</button>
+        <button id="btn-theme" onclick="toggleTheme()" title="Switch Light / Dark theme">Light / Dark</button>
+      </div>
+    </header>
+
+    <div id="diagrams"></div>
+
+    <div class="detail-panel" id="detail-panel">
+      <span class="badge" id="detail-badge"></span>
+      <div>
+        <div class="detail-title" id="detail-title"></div>
+        <p class="detail-body" id="detail-body"></p>
+        <div class="detail-syms" id="detail-syms"></div>
+      </div>
+    </div>
+
+    <div class="stats">
+      <div class="stat"><div class="stat-k">Footprint</div><div class="stat-v">1 standalone .bas module · 4 kernel32 Declares</div></div>
+      <div class="stat"><div class="stat-k">Targets</div><div class="stat-v">Win64 (x64 + AVX2/SSE2) &amp; Win32 (x86 + SSE2)</div></div>
+      <div class="stat"><div class="stat-k">Trust Requirement</div><div class="stat-v">Zero VBProject / Trust Center access needed</div></div>
+      <div class="stat"><div class="stat-k">Safety Model</div><div class="stat-v">Strict W^X (RX) · x64 SEH · TEB TID · VBE Reset ledger</div></div>
+    </div>
+  </div>
+
+  <script>
+    if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+      document.documentElement.classList.add('light');
+    }
+
+    const VIEWS = {
+      pipeline: {
+        heading: '1. End-to-End Compilation Pipeline (Excode -> Native Machine Code)',
+        defaultId: 'decode',
+        viewBox: '0 0 1380 400',
+        nodes: [
+          {
+            id: 'calib', x: 12, y: 14, w: 320, h: 162, color: '--c1',
+            badge: 'Stage 0', title: 'Canary Self-Calibration',
+            subs: [
+              '4 kernel32 Declares; rest dynamic',
+              'Learns live VBE7 offsets & opcodes',
+              'Builds FastCall & RuntimeHelper pages',
+              '5-stage self-hosting + 18 leaf stubs'
+            ],
+            detail: 'Declares only VirtualAlloc, VirtualProtect, GetModuleHandleW, and GetProcAddress from kernel32. Runs built-in hidden canary procedures once per session to dynamically discover VBE7 struct offsets (RTMI, ExHdr, ModCtx, Declare tables) and the active opcode table across any Office build. Bootstraps native InvokeFastCall, 22 shared runtime helpers, 18 permanently-RX native leaf stubs (Mem*/Emit*), and self-hosts the compiler hot passes.',
+            syms: 'EnsureCalibrated · AllocFastCallPage · EnsureRuntimeHelperPage · TrySelfPatchLeafMemHelpers · TrySelfHostCompilerHotPasses'
+          },
+          {
+            id: 'introspect', x: 356, y: 14, w: 320, h: 162, color: '--c2',
+            badge: 'Stage 1', title: 'Zero-Trust Introspection',
+            subs: [
+              'No VBProject / Trust Center needed',
+              'Walks COM ITypeInfo -> BasicTypeInfo',
+              'Covers .bas, .cls, Docs & UserForms',
+              'Forces P-Code -> Excode on demand'
+            ],
+            detail: 'Obtains the live project ITypeLib via IDispatch::GetTypeInfo(0) and VBE internal descriptors without Trust Center access. Calls IVBEComponent::CompileComponent to materialize Excode, parses FUNCDESC signatures, and resolves class VTable slots (oVft) plus .bas RTMI -> ExHdr pointers.',
+            syms: 'ObtainProjectTypeLib · FindDocumentVbeTypeInfo · ReadTypeInfoSignatures · ReadBasModuleSignatures · CompileVbeComponentOnDemand'
+          },
+          {
+            id: 'decode', x: 700, y: 14, w: 320, h: 162, color: '--c3',
+            badge: 'Stage 2', title: 'Excode -> Typed IR Decoder',
+            subs: [
+              'Decodes Win64 x64 & Win32 x86 Excode',
+              'Flat typed JITIRInst + CFG metadata',
+              'fMask resolves BSTR/Obj/SA ownership',
+              'Safe per-proc fallback on Stop / N/A'
+            ],
+            detail: 'Translates VBE7 stack bytecode into flat typed IR. FinalizePhase4IR uses a single-pass opcode bitmask (fMask) to run only relevant semantic passes: owned vs borrowed BSTR/Object/SAFEARRAY transfers, managed UDT cleanup slots, For Each iterators, and local On Error validation. Any unsupported opcode or breakpoint safely leaves that single procedure on VBE7.',
+            syms: 'DecodeMethodToIR · FinalizePhase4IR · VerifyMethodIRCfg · PruneUnusedFixedArrays'
+          },
+          {
+            id: 'opt', x: 1044, y: 14, w: 324, h: 162, color: '--c4',
+            badge: 'Stage 3', title: 'Middle-End Optimizer',
+            subs: [
+              'Tier-1 fast path on short glue procs',
+              'POD UDT SROA + InstCombine + GVN',
+              'Jump-threading + ADCE + leaf inlining',
+              'LICM + SA BCE + linear-scan RegAlloc'
+            ],
+            detail: 'Short acyclic glue methods take the fast Tier-1 path. Loop-bearing methods run scalar replacement of local POD UDTs (SROA), constant folding & algebraic identities, CFG simplification & dead-store elimination, small .bas/.cls Private leaf inlining, general per-loop LICM, SAFEARRAY pointer/bounds hoisting + BCE, and 32-slot live-interval register allocation.',
+            syms: 'SroaLocalUdtFieldsIR · FoldConstantsIR · SimplifyCfgAndDceIR · HoistLoopInvariantsIR · PrescanSACacheSlots · PrescanPromotedLocals'
+          },
+          {
+            id: 'codegen', x: 12, y: 222, w: 432, h: 162, color: '--c5',
+            badge: 'Stage 4', title: 'Dual-Arch x64 / x86 & SIMD Codegen',
+            subs: [
+              'Unified ArchAbi (m_abi) & Emit* backend (x64 + x86)',
+              'AVX2/SSE2 loops + SSE2 Strings + Range.Value2 grids',
+              'Cmp+Branch fusion, CMOVcc/MAXSD, jump tables, TCO',
+              '4-entry COM PIC + Collection/Dict ICs + Validator'
+            ],
+            detail: 'Emits native x64 or x86 machine code with Checked (exact VBA Error 5/6/9/10/11/13/91/94) or Unchecked math semantics. Includes AVX2/SSE2 auto-vectorizers, speculative Range.Value2 2D grid loops, inline Variant arithmetic/unary/For-Next, SSE2 Space$/Trim$/UCase$/InStr/StrReverse, branchless Between, 6B RIP call pool, and ValidatePrePublishInvariants before sealing.',
+            syms: 'CompileMethodIRCore · EmitInstruction · TryEmitGeneralExprVecLoop · TryEmitDenseSelectJumpTable · ValidatePrePublishInvariants · ResolveFixups'
+          },
+          {
+            id: 'arena', x: 474, y: 222, w: 432, h: 162, color: '--c6',
+            badge: 'Stage 5', title: 'W^X Arena & RuntimeHelperPage',
+            subs: [
+              '64 KB arena slabs: write RW -> seal PAGE_EXECUTE_READ',
+              'FlushInstructionCache + x64 RtlAddFunctionTable SEH',
+              '__chkstk stack probes raise VBA Err 28 cleanly',
+              '22 shared helpers keep hot loops tiny in L1 I-cache'
+            ],
+            detail: 'Publishes verified machine code into strict W^X pages (never RWX), registers canonical Win64 UNWIND_INFO for Windows SEH stack walking, and routes cold Variant/BSTR/COM/IDispatch/Error paths to shared helpers on RuntimeHelperPage.',
+            syms: 'ArenaBeginBatch · ArenaPublishMethod · ArenaEndBatch · WriteCanonicalUnwindInfo · EnsureRuntimeHelperPage'
+          },
+          {
+            id: 'patch', x: 936, y: 222, w: 432, h: 162, color: '--ok',
+            badge: 'Stage 6', title: 'Live VTable & RTMI Patching',
+            subs: [
+              '.cls / Doc / Form / Implements: VTable[oVft] -> Native',
+              '.bas procs: RTMI.pExHdr -> FakeExcode -> Native',
+              'Direct native-to-native .cls -> .bas CALL linking',
+              'Every patched slot recorded in PersistentArenaState'
+            ],
+            detail: 'Redirects VBA calls directly into native machine code with zero marshaling overhead. Class/interface/document methods patch their VTable slots (or install a lazy trap thunk); .bas procedures patch RTMI.pExHdr through a FakeExcode trampoline so VBE7 calls straight into native code while remaining F8/Reset safe.',
+            syms: 'PatchVTableSlot · WriteSlotRaw · VTableBeginBatch · CompileProjectBasModulesEagerSinglePass · CompileProjectClassesEagerFast'
+          }
+        ],
+        arrows: [
+          { pts: [[332, 95], [354, 95]] },
+          { pts: [[676, 95], [698, 95]] },
+          { pts: [[1020, 95], [1042, 95]] },
+          { pts: [[1206, 176], [1206, 199], [228, 199], [228, 220]], label: 'Optimized IR', lx: 717, ly: 193 },
+          { pts: [[444, 303], [472, 303]] },
+          { pts: [[906, 303], [934, 303]] }
+        ]
+      },
+      dispatch: {
+        heading: '2. Runtime Execution: Lazy (Default) vs Eager Dispatch & Break-Mode Safety',
+        defaultId: 'lazy_arm',
+        viewBox: '0 0 1380 400',
+        nodes: [
+          {
+            id: 'vba_call', x: 12, y: 118, w: 266, h: 162, color: '--c1',
+            badge: 'Caller', title: 'VBA / Excel / COM Call',
+            subs: [
+              'Worksheet UDFs & Ribbon actions',
+              'Macros, Events & Class methods',
+              'Early-bound & IDispatch callers',
+              'Zero changes to user VBA code'
+            ],
+            detail: 'Any caller — another VBA procedure, Excel recalculation UDF, CustomUI ribbon button, or late-bound IDispatch caller — invokes the procedure normally. Both Eager and Lazy modes are transparent to callers.',
+            syms: 'CompileProject · CompileClass · CompileModule · CreateCallback'
+          },
+          {
+            id: 'eager', x: 326, y: 16, w: 318, h: 162, color: '--c2',
+            badge: 'Eager Mode', title: 'CompileProject(lazy:=False)',
+            subs: [
+              'Compiles all .bas & .cls upfront',
+              'Outer Arena & VTable batching',
+              'Self-hosted compiler passes active',
+              'RDL 3,072 procs in ~2.15 s (x64)'
+            ],
+            detail: 'Upfront single-pass compilation of the entire project. Ideal when upfront compile cost (~2s for 3,000+ procs on x64) is amortized across long runs and zero first-call compilation pauses are desired.',
+            syms: 'CompileProjectBasModulesEagerSinglePass · CompileProjectClassesEagerFast'
+          },
+          {
+            id: 'lazy_arm', x: 326, y: 220, w: 318, h: 162, color: '--c3',
+            badge: 'Lazy Mode (Default)', title: 'Native Arming Kernel (~40 ms)',
+            subs: [
+              'Arms 2,700+ .bas & .cls in ~40 ms',
+              'Installs tiny per-slot trap stubs',
+              'Cold / unused procs cost 0 ms',
+              'Supports tiered hotThreshold > 1'
+            ],
+            detail: 'Default mode: native machine-code kernels scan module RTMIs and class VTables, installing tiny trap stubs in ~40 ms. Only procedures that actually execute (and reach hotThreshold) are compiled. Triggers compiler self-hosting automatically once 48 lazy procs compile.',
+            syms: 'ArmProjectBasModulesLazyFast · ArmProjectClassesLazyFast · CompileProjectLazyWin32'
+          },
+          {
+            id: 'lazy_trap', x: 716, y: 220, w: 292, h: 162, color: '--c4',
+            badge: 'First Call', title: 'On-Demand JIT + Dep Link',
+            subs: [
+              'Checks EbMode() == 1 first',
+              'Compiles proc + .bas deps (depth 2)',
+              'Back-patches VTable / RTMI slot',
+              'Tail-jumps directly to native code'
+            ],
+            detail: 'When an armed proc is called for the first time (or hits hotThreshold), the lazy dispatcher disarms that slot, compiles it (plus direct .bas callees up to depth 2), patches its VTable slot or RTMI permanently, and transfers control to the compiled entry point.',
+            syms: 'LazyCompileDispatch_Internal · CompileSingleLazyBasProc · LazyCompileClassDispatch_Internal · CompileSingleLazyClassSlot'
+          },
+          {
+            id: 'native_run', x: 1098, y: 16, w: 270, h: 162, color: '--ok',
+            badge: 'Hot Path', title: 'Native Machine Code',
+            subs: [
+              'Zero VBE7 interpreter overhead',
+              'Direct .cls -> .bas native CALL',
+              'SIMD + RegAlloc + COM VTable ICs',
+              'Exact VBA Checked / Unchecked'
+            ],
+            detail: 'Once patched, all subsequent calls execute directly on the CPU with zero dispatcher overhead, promoted hardware registers, AVX2/SSE2 vectorized loops, and direct COM/Collection/Dictionary VTable fast paths.',
+            syms: 'Native Entry Point (PAGE_EXECUTE_READ) · Direct CALL pNative'
+          },
+          {
+            id: 'break_guard', x: 1098, y: 220, w: 270, h: 162, color: '--warn',
+            badge: 'Debug / Fallback', title: 'VBE7 Original Path',
+            subs: [
+              'EbMode() == 2 (Break Mode / Debug)',
+              'F8 Step-Into & Watch window safe',
+              'Preserves Win64 ByVal Variant ABI',
+              'Clean per-proc fallback on Stop'
+            ],
+            detail: 'If the user hits Break/Debug (EbMode() = 2) or steps with F8, or if a procedure contains Stop/breakpoints or an unsupported opcode, dispatch routes safely through VbeGate / pOrigStub (reconstructing Win64 ByVal Variant pointer args via leaMask) without crashing Excel.',
+            syms: 'ParseWin64OrigStubLayout · EnsureLazyClassDispatcher (.fallback) · BuildFallbackVbeGateFromOrigStub'
+          }
+        ],
+        arrows: [
+          { pts: [[278, 168], [302, 168], [302, 97], [324, 97]] },
+          { pts: [[278, 230], [302, 230], [302, 301], [324, 301]] },
+          { pts: [[644, 97], [1096, 97]], label: 'Patched slot', lx: 870, ly: 88 },
+          { pts: [[644, 301], [714, 301]], label: '1st hit', lx: 680, ly: 291 },
+          { pts: [[862, 220], [862, 134], [1096, 134]], label: 'Back-patched', lx: 979, ly: 125 },
+          { pts: [[1008, 301], [1096, 301]], dashed: true, label: 'Break / FB', lx: 1053, ly: 291 }
+        ]
+      },
+      safety: {
+        heading: '3. Memory Protection (W^X), SEH, Thread Guards & VBE-Reset Recovery',
+        defaultId: 'wx',
+        viewBox: '0 0 1380 400',
+        nodes: [
+          {
+            id: 'wx', x: 12, y: 16, w: 432, h: 162, color: '--c1',
+            badge: 'W^X Memory', title: 'Strict Write-XOR-Execute Pages',
+            subs: [
+              'Arena slabs allocated RW, sealed RX (0x20)',
+              'FlushInstructionCache before any execution',
+              'Paired callbacks: 4 KB RX code + 4 KB RW data',
+              'Dedicated immutable RX page per common dispatcher'
+            ],
+            detail: 'No executable page is left PAGE_EXECUTE_READWRITE. Code pages are written while PAGE_READWRITE, then sealed PAGE_EXECUTE_READ with FlushInstructionCache. Callback pages permanently separate immutable executable entry stubs from mutable per-callback data slots so registering new callbacks never strips PAGE_EXECUTE from live code.',
+            syms: 'ArenaEnsurePageWritable · ArenaSealPageIfImmediate · ArenaAllocPairedCallback · ArenaPublishCommonCallback'
+          },
+          {
+            id: 'seh', x: 474, y: 16, w: 432, h: 162, color: '--c2',
+            badge: 'SEH & Stack', title: 'Unwind Tables & Runtime Guards',
+            subs: [
+              'x64 RtlAddFunctionTable registers UNWIND_INFO',
+              '__chkstk stack guard probe -> VBA Error 28',
+              'Checked mode raises exact VBA Errors 5..94',
+              'Zero-leak epilogue & On Error mid-expr cleanup'
+            ],
+            detail: 'Every Win64 compiled method publishes canonical SEH UNWIND_INFO so Windows exceptions and VBE7 error propagation unwind cleanly across JIT frames. Large/recursive frames probe guard pages to raise VBA Error 28 instead of an Access Violation, and error paths release all owned BSTR/Variant/Object/SAFEARRAY/late-arg slots.',
+            syms: 'WriteCanonicalUnwindInfo · EmitChkStkProbe · EmitLocalErrorDispatch · EmitCleanupPendingLateArgs'
+          },
+          {
+            id: 'cb_guard', x: 936, y: 16, w: 432, h: 162, color: '--c3',
+            badge: 'Callbacks', title: 'TEB Thread-ID & EbMode Guard',
+            subs: [
+              'Reads TEB TID: gs:[0x48] (x64) / fs:[0x24] (x86)',
+              'Refuses non-STA worker threads immediately',
+              'Checks VBE7!EbMode() == 1 before entering VBA',
+              'Returns defaultReturnOnReset safely on Reset'
+            ],
+            detail: 'Native callback thunks (for Win32 APIs like EnumWindows, timers, or hooks) verify both the current OS thread ID directly from the TEB against VBA\'s STA thread ID and EbMode() == 1 before invoking VBA/JIT code — preventing worker-thread crashes and post-Reset dangling calls.',
+            syms: 'CompileCallbackThunk · CreateCallback · CreateModuleCallback'
+          },
+          {
+            id: 'ledger', x: 12, y: 222, w: 662, h: 162, color: '--c5',
+            badge: 'State Anchor', title: 'PersistentArenaState Heap Ledger',
+            subs: [
+              'Lives in process heap -> survives VBE Reset (End) wiping VBA globals',
+              'Records every patched VTable slot & RTMI.pExHdr (pSlot, origVal)',
+              'Tracks every allocated RX page, metadata slab, callback block & SEH handle',
+              'Reset-detection sentinel triggers automatic cleanup on next session'
+            ],
+            detail: 'When a user clicks Reset / End in the VBA IDE, VBE7 wipes all VBA module variables without notifying user code. LibNativeJIT persists its master ledger in heap memory (anchored via a kernel32/property handle + sentinel) so every patch and allocation remains known across resets.',
+            syms: 'PersistentArenaState · PersistentVTablePatch · EnsureArenaInitialized · EnsureHeapArrayCap'
+          },
+          {
+            id: 'reset', x: 706, y: 222, w: 662, h: 162, color: '--ok',
+            badge: 'Recovery', title: 'Automatic VBE Reset & Uncompile Cleanup',
+            subs: [
+              'Restores 100% of patched VTable & RTMI slots back to VBE7 originals',
+              'Unregisters x64 SEH tables (RtlDeleteFunctionTable) & frees old pages',
+              'Disarms live callbacks so stale OS pointers return defaultReturnOnReset',
+              'Verified with 36/36 OANOCACHE=1 HeapWalk leak tests (0 leaks)'
+            ],
+            detail: 'Calling UncompileProject() — or starting a new session after VBE Reset — walks the ledger to restore every VTable and RTMI pointer atomically, disarms callbacks, deletes SEH unwind tables, and VirtualFrees superseded arena pages with zero BSTR, Variant, COM, or heap leaks.',
+            syms: 'UncompileProject · RestoreCacheEntry · RestoreAllPatchesInLedger · ReclaimArenaPages'
+          }
+        ],
+        arrows: [
+          { pts: [[444, 97], [472, 97]] },
+          { pts: [[906, 97], [934, 97]] },
+          { pts: [[228, 178], [228, 220]] },
+          { pts: [[690, 178], [690, 200], [460, 200], [460, 220]] },
+          { pts: [[1152, 178], [1152, 220]], dashed: true, label: 'On Reset / Uncompile', lx: 1236, ly: 204 },
+          { pts: [[674, 303], [704, 303]] }
+        ]
+      }
+    };
+
+    let currentView = 'pipeline';
+    let selectedNode = VIEWS.pipeline.nodes.find(n => n.id === 'decode');
+
+    function toggleTheme() {
+      document.documentElement.classList.toggle('light');
+    }
+
+    function setView(v) {
+      currentView = v;
+      ['pipeline', 'dispatch', 'safety', 'all'].forEach(k => {
+        document.getElementById('btn-' + k).classList.toggle('active', k === v);
+      });
+      if (v !== 'all') {
+        const cfg = VIEWS[v];
+        selectedNode = cfg.nodes.find(n => n.id === cfg.defaultId) || cfg.nodes[0];
+      }
+      render();
+    }
+
+    function selectNode(viewKey, id) {
+      const cfg = VIEWS[viewKey];
+      const found = cfg.nodes.find(n => n.id === id);
+      if (found) {
+        selectedNode = found;
+        render();
+      }
+    }
+
+    function esc(s) {
+      return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    }
+
+    function buildSvg(viewKey) {
+      const cfg = VIEWS[viewKey];
+      const defs = `
+        <marker id="arr-${viewKey}" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+          <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--muted)" />
+        </marker>
+      `;
+
+      let body = `<defs>${defs}</defs>`;
+      for (const a of cfg.arrows) {
+        const d = a.pts.map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${p[0]} ${p[1]}`).join(' ');
+        const dash = a.dashed ? 'stroke-dasharray="5 4"' : '';
+        body += `<path d="${d}" fill="none" stroke="var(--muted)" stroke-width="1.8" ${dash} marker-end="url(#arr-${viewKey})" opacity="0.85" />`;
+        if (a.label) {
+          body += `<text x="${a.lx}" y="${a.ly}" text-anchor="middle" font-size="13" font-weight="600" fill="var(--muted)">${esc(a.label)}</text>`;
+        }
+      }
+
+      for (const n of cfg.nodes) {
+        const isSel = selectedNode && selectedNode.id === n.id;
+        const items = n.subs.map(line => `<li>${esc(line)}</li>`).join('');
+        body += `
+          <foreignObject class="node-fo" x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}">
+            <div xmlns="http://www.w3.org/1999/xhtml"
+                 class="node-card ${isSel ? 'selected' : ''}"
+                 style="--accent: var(${n.color});"
+                 onclick="selectNode('${viewKey}', '${n.id}')">
+              <div class="node-badge">${esc(n.badge)}</div>
+              <div class="node-title">${esc(n.title)}</div>
+              <ul class="node-list">${items}</ul>
+            </div>
+          </foreignObject>
+        `;
+      }
+
+      return `
+        <div class="card">
+          <div class="card-head">
+            <h2 class="card-title">${esc(cfg.heading)}</h2>
+            <span class="card-hint">Click any block to inspect internals</span>
+          </div>
+          <div class="svg-wrap">
+            <svg viewBox="${cfg.viewBox}" aria-label="${esc(cfg.heading)}">${body}</svg>
+          </div>
+        </div>
+      `;
+    }
+
+    function render() {
+      const container = document.getElementById('diagrams');
+      const keys = currentView === 'all' ? ['pipeline', 'dispatch', 'safety'] : [currentView];
+      container.innerHTML = keys.map(buildSvg).join('');
+
+      if (selectedNode) {
+        document.getElementById('detail-badge').textContent = selectedNode.badge;
+        document.getElementById('detail-title').textContent = selectedNode.title;
+        document.getElementById('detail-body').textContent = selectedNode.detail;
+        document.getElementById('detail-syms').textContent = 'Key routines: ' + selectedNode.syms;
+      }
+    }
+
+    render();
+  </script>
+</body>
+</html>

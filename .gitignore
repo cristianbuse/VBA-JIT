@@ -7,5 +7,7 @@
 !/.github/ISSUE_TEMPLATE/bug_report.md
 !/README.md
 !/API.md
+!/docs/
+!/docs/architecture.html
 !/src/
 !/src/LibNativeJIT.bas
