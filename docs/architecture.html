@@ -320,8 +320,8 @@
               'Covers .bas, .cls, Docs & UserForms',
               'Forces P-Code -> Excode on demand'
             ],
-            detail: 'Obtains the live project ITypeLib via IDispatch::GetTypeInfo(0) and VBE internal descriptors without Trust Center access. Calls IVBEComponent::CompileComponent to materialize Excode, parses FUNCDESC signatures, and resolves class VTable slots (oVft) plus .bas RTMI -> ExHdr pointers.',
-            syms: 'ObtainProjectTypeLib · FindDocumentVbeTypeInfo · ReadTypeInfoSignatures · ReadBasModuleSignatures · CompileVbeComponentOnDemand'
+            detail: 'Obtains the live project ITypeLib via IDispatch::GetTypeInfo(0) and VBE internal descriptors without Trust Center access. Calls IVBEComponent::CompileComponent and self-discovered cold-stub compilers (Win64 0x0269 / Win32 FC C6) to materialize Excode even when CompileOnDemand=1 and BackGroundCompile=1 are enabled, resyncing sibling lazy gates as needed, then parses FUNCDESC signatures and resolves class VTable slots (oVft) plus .bas RTMI -> ExHdr pointers.',
+            syms: 'ObtainProjectTypeLib · FindDocumentVbeTypeInfo · ReadTypeInfoSignatures · ReadBasModuleSignatures · CompileVbeComponentOnDemand · ForceCompileWin64ProcExcode · ForceCompileWin32ProcExcode · ResyncBasModuleAfterCompile'
           },
           {
             id: 'decode', x: 700, y: 14, w: 320, h: 162, color: '--c3',
