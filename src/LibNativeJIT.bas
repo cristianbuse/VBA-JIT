@@ -543,6 +543,11 @@ Private Type JITFixedArrayDesc
     isUnsupported As Boolean ' True for local fixed-size UDT arrays requiring VBE7 init/cleanup
 End Type
 
+Private Type JITFixedStrDesc
+    frameOff As Long        ' Negative VBE frame offset holding heap-allocated fixed-length BSTR* (String * >=65)
+    cchFixed As Long        ' Fixed character length (1..65535)
+End Type
+
 Private Type JITMethodIR
     methodName As String
     memid As Long
@@ -579,6 +584,9 @@ Private Type JITMethodIR
     enumLocals() As Long    ' Negative VBE frame offsets holding active For Each state ([+0]=mode, [+8]=pEnum/pSA)
     fixedArrCount As Long
     fixedArrs() As JITFixedArrayDesc
+    fixedStrCount As Long
+    fixedStrs() As JITFixedStrDesc
+    hasUnsupportedExHdrInit As Boolean ' True if ExHdr has an unrecognized prologue-init local descriptor
     jumpTargetCount As Long
     jumpTargets() As Long   ' Flattened Excode byte offsets for On expr GoTo / On expr GoSub tables
     namedArgCount As Long
@@ -978,6 +986,12 @@ Private m_offExHdr As Long          ' Offset in RTMI to pExHdr (+0x08 on x64, +0
 Private m_offCbArgs As Long         ' Offset in ExHdr to cbArgs (+0x08 on x64)
 Private m_offCbLocals As Long       ' Offset in ExHdr to cbLocals (+0x0A on x64)
 Private m_offCbCode As Long         ' Offset in ExHdr to cbCode (+0x0C on x64)
+Private m_offExHdrDescStart As Long ' Byte offset in ExHdr to first local descriptor (&H38 on x64)
+Private m_offExHdrDescLen As Long   ' Byte offset in ExHdr to u16 desc-region length (&H24 on x64)
+Private m_offExHdrCInit As Long     ' Byte offset in ExHdr to u16 prologue-init local count (&H2C on x64)
+Private m_offExHdrCTotal As Long    ' Byte offset in ExHdr to u16 total local descriptor count (&H2E on x64)
+Private m_offTag4Cch As Long        ' Byte offset within tag=4 descriptor to u16 cchFixed (+16 on x64)
+Private m_cbTag4Desc As Long        ' Byte stride of a tag=4 heap fixed-length string descriptor (18 on x64)
 Private m_opBos As Long             ' Calibrated BOS statement opcode (e.g. 0x0267)
 Private m_opBranch As Long          ' Calibrated unconditional Branch opcode (e.g. 0x02C6)
 Private m_opBranchF As Long         ' Calibrated conditional BranchF opcode (e.g. 0x02C7)
@@ -16611,6 +16625,16 @@ Private Function Canary29_Phase18(ByRef vDst As Variant, ByRef vSrc As Variant, 
     Canary29_Phase18 = IIf(flg, 1, 0)
 End Function
 
+' [30] ExHdr local-descriptor calibration for heap-allocated fixed-length strings (String * >=65)
+Private Sub Canary30_HeapFixedStr()
+    Dim a As String * 307
+    Dim b As String * 311
+    Dim s As String
+    Mid$(a, 1, 1) = "A"
+    Mid$(b, 1, 1) = "B"
+    s = "x"
+End Sub
+
 '===============================================================================
 ' SECTION 6: Runtime Introspection, Self-Calibration & IR Decoder
 '===============================================================================
@@ -18258,6 +18282,10 @@ Private Function CalibrateFromCanaryWin32() As Boolean
     End If
 
     ' 8. Save CanaryBasRetObj for BOS-free micro-stubs & read exact Win32 ProcCallEngine_COM from its COM stub!
+    Dim idxFs32 As Long: idxFs32 = FindMethodByName(methods, mCount, "Canary30_HeapFixedStr")
+    Dim idxSub32 As Long: idxSub32 = FindMethodByName(methods, mCount, "Canary8_Sub")
+    If idxFs32 >= 0 And idxSub32 >= 0 Then Call CalibrateExHdrFixedStrLayout(methods(idxFs32), methods(idxSub32))
+
     Dim idxObj As Long: idxObj = FindMethodByName(methods, mCount, "CanaryBasRetObj")
     If idxObj >= 0 Then
         m_pCanaryObjGetStub = methods(idxObj).pOrigStub
@@ -18510,6 +18538,10 @@ Private Function CalibrateFromCanary() As Boolean
     m_lastCalibError = "Canary29"
     Dim idx29 As Long: idx29 = FindMethodByName(methods, mCount, "Canary29_Phase18")
     If idx29 >= 0 Then Call CalibratePhase18(methods(idx29))
+
+    m_lastCalibError = "Canary30"
+    Dim idx30 As Long: idx30 = FindMethodByName(methods, mCount, "Canary30_HeapFixedStr")
+    If idx30 >= 0 And idx8 >= 0 Then Call CalibrateExHdrFixedStrLayout(methods(idx30), methods(idx8))
 
     ' Class VTable & tear-off offsets are calibrated lazily on first class inspection/compilation (zero .cls required at init!)
     ' Preserve already-calibrated offsets when upgrading from fast lazy calibration to full calibration!
@@ -27207,11 +27239,14 @@ Private Sub DecodeMethodToIR(ByRef m As JITMethodIR _
     m.objLocalCount = 0
     m.enumLocalCount = 0
     m.fixedArrCount = 0
+    m.fixedStrCount = 0
+    m.hasUnsupportedExHdrInit = False
     m.jumpTargetCount = 0
     m.namedArgCount = 0
     m.hasLocalOnError = False
     m.hasGoSub = False
     ReadFixedArraysFromExHdr m
+    ReadHeapFixedStringsFromExHdr m
 
     ' Track early-bound COM HREFTYPEs & IIDs across ByVal object copies, local Set/QI, For Each, With blocks & Me fields
     Dim locObjSlotCount As Long: locObjSlotCount = 0
@@ -27360,7 +27395,8 @@ Private Sub DecodeMethodToIR(ByRef m As JITMethodIR _
                     inst.arg2 = m_exWords(wPos + 1) And &HFFFF&
                 ElseIf opIr = irCopyRecord Or opIr = irInitRec Or opIr = irLSetUdt _
                        Or opIr = irLdFixedStr Or opIr = irStFixedStr _
-                       Or opIr = irRSetFixedStr Or opIr = irNewObj Or opIr = irAutoNewObj _
+                       Or opIr = irRSetFixedStr Or opIr = irMidStmtBstr Or opIr = irMidBStmtBstr _
+                       Or opIr = irNewObj Or opIr = irAutoNewObj _
                        Or opIr = irHostGlobalPre Then
                     inst.arg1 = m_exWords(wPos + 1) And &HFFFF&
                 Else
@@ -29331,6 +29367,18 @@ Private Sub FinalizePhase4IR(ByRef m As JITMethodIR)
 
     ' Reject local fixed-size UDT arrays (e.g. Dim pa(0 To 0) As MyType) or any uninitialized local fixed-size
     ' SAFEARRAY slot referenced directly via irLdVarAddr, so VBE7 handles UDT element construction/destruction cleanly.
+    If m.hasUnsupportedExHdrInit Then
+        m.isEligible = False
+        m.fallbackReason = "Unsupported ExHdr local init descriptor"
+        Exit Sub
+    End If
+    If m.fixedStrCount > 0 Then
+        If GetOleSysAllocStringLen(PTR_SIZE = 8) = 0 Or GetOleSysFreeString(PTR_SIZE = 8) = 0 Or m_pApiRtlZeroMem = 0 Then
+            m.isEligible = False
+            m.fallbackReason = "Missing fixed-string allocator API"
+            Exit Sub
+        End If
+    End If
     For i = 0 To m.fixedArrCount - 1
         If m.fixedArrs(i).isUnsupported Then
             m.isEligible = False
@@ -30023,6 +30071,10 @@ Private Sub FinalizePhase4IR(ByRef m As JITMethodIR)
     If m.retIsObj Then
         AddUniqueSlot m.objLocals, m.objLocalCount, GetRetLocalSlotOff(tyPtr, (PTR_SIZE = 8))
     End If
+    Dim fsInitIdx As Long
+    For fsInitIdx = 0 To m.fixedStrCount - 1
+        AddUniqueSlot m.bstrLocals, m.bstrLocalCount, m.fixedStrs(fsInitIdx).frameOff
+    Next fsInitIdx
 
     For i = 0 To m.instCount - 1
         Dim op As JITOpc: op = m.insts(i).op
@@ -30056,7 +30108,7 @@ Private Sub FinalizePhase4IR(ByRef m As JITMethodIR)
         ElseIf op = irLdVal And m.insts(i).dataType = tyBstr And m.insts(i).arg1 < 0 Then
             slotOff = m.insts(i).arg1
         ElseIf op = irMidStmtBstr Or op = irMidBStmtBstr Then
-            If i >= 4 Then
+            If m.insts(i).arg1 = 0 And i >= 4 Then
                 If m.insts(i - 4).op = irLdVarAddr Then slotOff = m.insts(i - 4).arg1
             End If
         End If
@@ -32924,6 +32976,8 @@ Private Function FormatMethodIR(ByRef m As JITMethodIR) As String
                     opnd = "[loc-0x" & Hex$(0 - .arg1) & "] -> [ret+0x" & Hex$(.arg2) & "], cb=" & .valBits64Lo
                 Case irStFixedStr, irLdFixedStr
                     opnd = "chars=" & .arg1
+                Case irMidStmtBstr, irMidBStmtBstr
+                    If .arg1 > 0 Then opnd = "chars=" & .arg1
                 Case irCallFriendRtmi
                     opnd = "fn=0x" & Hex$(.targetAddr) & ", comArgs=" & .arg2
                 Case irOnError
@@ -33355,6 +33409,198 @@ Private Function HasFixedArraySlot(ByRef m As JITMethodIR, ByVal frameOff As Lon
         End If
     Next i
 End Function
+
+Private Sub CalibrateExHdrFixedStrLayout(ByRef mFs As JITMethodIR, ByRef mEmpty As JITMethodIR)
+    m_offExHdrDescStart = 0: m_offExHdrDescLen = 0
+    m_offExHdrCInit = 0: m_offExHdrCTotal = 0
+    m_offTag4Cch = 0: m_cbTag4Desc = 0
+    If mFs.pExHdr = 0 Or mEmpty.pExHdr = 0 Then Exit Sub
+    If Not IsReadableMem(mFs.pExHdr, &H60) Or Not IsReadableMem(mEmpty.pExHdr, &H40) Then Exit Sub
+
+    #If x64 Then
+        Dim cbHdrFs As Long: cbHdrFs = MemLong(UnsignedAdd(mFs.pExHdr, m_offCbCode + 4))
+        Dim cbHdrEmp As Long: cbHdrEmp = MemLong(UnsignedAdd(mEmpty.pExHdr, m_offCbCode + 4))
+    #Else
+        Dim cbHdrFs As Long: cbHdrFs = ReadU16(UnsignedAdd(mFs.pExHdr, m_offCbCode + 2))
+        Dim cbHdrEmp As Long: cbHdrEmp = ReadU16(UnsignedAdd(mEmpty.pExHdr, m_offCbCode + 2))
+    #End If
+    If cbHdrEmp < &H20 Or cbHdrEmp > &H80 Or cbHdrFs <= cbHdrEmp Or cbHdrFs > &H200 Then Exit Sub
+    If Not IsReadableMem(mFs.pExHdr, cbHdrFs) Then Exit Sub
+
+    Dim descStart As Long: descStart = cbHdrEmp
+    Dim offTagRel As Long: offTagRel = IIf(PTR_SIZE = 8, 4, 2)
+    Dim cbSimple As Long: cbSimple = IIf(PTR_SIZE = 8, 6, 4)
+
+    Dim pos307 As Long: pos307 = -1
+    Dim pos311 As Long: pos311 = -1
+    Dim off As Long
+    For off = descStart To cbHdrFs - 2 Step 2
+        Dim w As Long: w = ReadU16(UnsignedAdd(mFs.pExHdr, off))
+        If w = 307 And pos307 < 0 Then
+            pos307 = off
+        ElseIf w = 311 And pos307 > 0 And pos311 < 0 Then
+            pos311 = off
+            Exit For
+        End If
+    Next off
+    If pos307 <= descStart Or pos311 <= pos307 Then Exit Sub
+
+    Dim cbT4 As Long: cbT4 = pos311 - pos307
+    If cbT4 < 8 Or cbT4 > 32 Then Exit Sub
+
+    Dim e0Start As Long: e0Start = -1
+    If ReadU16(UnsignedAdd(mFs.pExHdr, descStart + offTagRel)) = 4 Then
+        e0Start = descStart
+    ElseIf descStart + cbSimple + offTagRel + 2 <= cbHdrFs Then
+        If ReadU16(UnsignedAdd(mFs.pExHdr, descStart + cbSimple + offTagRel)) = 4 Then
+            e0Start = descStart + cbSimple
+        End If
+    End If
+    If e0Start < 0 Then Exit Sub
+    If e0Start + cbT4 + offTagRel + 2 > cbHdrFs Then Exit Sub
+    If ReadU16(UnsignedAdd(mFs.pExHdr, e0Start + cbT4 + offTagRel)) <> 4 Then Exit Sub
+
+    Dim offT4Cch As Long: offT4Cch = pos307 - e0Start
+    If offT4Cch < offTagRel + 2 Or offT4Cch + 2 > cbT4 Then Exit Sub
+
+    Dim offCInit As Long: offCInit = 0
+    For off = &H10 To descStart - 4 Step 2
+        If ReadU16(UnsignedAdd(mFs.pExHdr, off)) = 2 _
+           And ReadU16(UnsignedAdd(mFs.pExHdr, off + 2)) = 3 _
+           And ReadU16(UnsignedAdd(mEmpty.pExHdr, off)) = 0 _
+           And ReadU16(UnsignedAdd(mEmpty.pExHdr, off + 2)) = 0 Then
+            offCInit = off
+            Exit For
+        End If
+    Next off
+    If offCInit <= 0 Then Exit Sub
+
+    Dim expectedEndFs As Long: expectedEndFs = descStart + (2 * cbT4) + cbSimple
+    Dim offDescLen As Long: offDescLen = 0
+    For off = &H10 To descStart - 2 Step 2
+        If (off + ReadU16(UnsignedAdd(mEmpty.pExHdr, off))) = descStart _
+           And (off + ReadU16(UnsignedAdd(mFs.pExHdr, off))) = expectedEndFs Then
+            offDescLen = off
+            Exit For
+        End If
+    Next off
+
+    m_offExHdrDescStart = descStart
+    m_offExHdrDescLen = offDescLen
+    m_offExHdrCInit = offCInit
+    m_offExHdrCTotal = offCInit + 2
+    m_offTag4Cch = offT4Cch
+    m_cbTag4Desc = cbT4
+End Sub
+
+Private Sub ReadHeapFixedStringsFromExHdr(ByRef m As JITMethodIR)
+    m.fixedStrCount = 0
+    m.hasUnsupportedExHdrInit = False
+    If m_offExHdrDescStart <= 0 Or m_cbTag4Desc <= 0 Or m_offExHdrCInit <= 0 Then Exit Sub
+    If m.pExHdr = 0 Or m.cbLocals <= 0 Then Exit Sub
+    If Not IsReadableMem(m.pExHdr, m_offExHdrDescStart) Then Exit Sub
+
+    Dim cInit As Long: cInit = ReadU16(UnsignedAdd(m.pExHdr, m_offExHdrCInit))
+    Dim cTotal As Long: cTotal = ReadU16(UnsignedAdd(m.pExHdr, m_offExHdrCTotal))
+    If cInit <= 0 Or cTotal <= 0 Or cInit > cTotal Or cTotal > 512 Then Exit Sub
+    If cInit <= m.fixedArrCount Then Exit Sub
+
+    #If x64 Then
+        Dim cbHdrMax As Long: cbHdrMax = MemLong(UnsignedAdd(m.pExHdr, m_offCbCode + 4))
+    #Else
+        Dim cbHdrMax As Long: cbHdrMax = ReadU16(UnsignedAdd(m.pExHdr, m_offCbCode + 2))
+    #End If
+    If cbHdrMax < m_offExHdrDescStart Or cbHdrMax > &H4000& Then cbHdrMax = &H400&
+    If Not IsReadableMem(m.pExHdr, cbHdrMax) Then
+        m.hasUnsupportedExHdrInit = True
+        Exit Sub
+    End If
+
+    Dim descEnd As Long: descEnd = cbHdrMax
+    If m_offExHdrDescLen > 0 Then
+        Dim candEnd As Long: candEnd = m_offExHdrDescLen + ReadU16(UnsignedAdd(m.pExHdr, m_offExHdrDescLen))
+        If candEnd >= m_offExHdrDescStart And candEnd <= cbHdrMax Then descEnd = candEnd
+    End If
+
+    Dim offTagRel As Long: offTagRel = IIf(PTR_SIZE = 8, 4, 2)
+    Dim cbSimple As Long: cbSimple = IIf(PTR_SIZE = 8, 6, 4)
+    Dim off As Long: off = m_offExHdrDescStart
+    Dim dIdx As Long
+    For dIdx = 0 To cTotal - 1
+        If off + cbSimple > descEnd Then Exit For
+        #If x64 Then
+            Dim fOff As Long: fOff = MemLong(UnsignedAdd(m.pExHdr, off))
+        #Else
+            Dim fOff As Long: fOff = NormalizeWin32FrameOff(CLng(MemInt(UnsignedAdd(m.pExHdr, off))))
+        #End If
+        Dim tag As Long: tag = ReadU16(UnsignedAdd(m.pExHdr, off + offTagRel))
+        Select Case tag
+            Case 4
+                If off + m_cbTag4Desc > descEnd Then Exit For
+                Dim cch As Long: cch = ReadU16(UnsignedAdd(m.pExHdr, off + m_offTag4Cch))
+                If fOff < 0 And fOff >= -m.cbLocals And (fOff And (PTR_SIZE - 1)) = 0 _
+                   And cch >= 1 And cch <= 65535 Then
+                    Dim dupFs As Boolean: dupFs = False
+                    Dim fi As Long
+                    For fi = 0 To m.fixedStrCount - 1
+                        If m.fixedStrs(fi).frameOff = fOff Then dupFs = True: Exit For
+                    Next fi
+                    If Not dupFs Then
+                        If m.fixedStrCount = 0 Then
+                            ReDim m.fixedStrs(0 To 3)
+                        ElseIf m.fixedStrCount > UBound(m.fixedStrs) Then
+                            ReDim Preserve m.fixedStrs(0 To m.fixedStrCount * 2)
+                        End If
+                        m.fixedStrs(m.fixedStrCount).frameOff = fOff
+                        m.fixedStrs(m.fixedStrCount).cchFixed = cch
+                        m.fixedStrCount = m.fixedStrCount + 1
+                    End If
+                End If
+                off = off + m_cbTag4Desc
+            Case 1, 2, 3
+                off = off + cbSimple
+            Case &H105&, &H2105&
+                off = off + m_cbTag4Desc
+            Case 5, &H2005&
+                #If x64 Then
+                    If off + 34 > descEnd Then Exit For
+                    Dim cDims64 As Long: cDims64 = ReadU16(UnsignedAdd(m.pExHdr, off + 32))
+                    If cDims64 < 1 Or cDims64 > 8 Then Exit For
+                    off = off + 64 + (cDims64 * 8)
+                #Else
+                    Dim matchedSa32 As Boolean: matchedSa32 = False
+                    Dim delta32 As Long
+                    For delta32 = 12 To 36 Step 4
+                        If off + delta32 + 24 <= descEnd Then
+                            Dim pSa32 As LongPtr: pSa32 = UnsignedAdd(m.pExHdr, off + delta32)
+                            Dim cDims32 As Long: cDims32 = ReadU16(pSa32)
+                            Dim fFeat32 As Long: fFeat32 = ReadU16(UnsignedAdd(pSa32, 2))
+                            Dim cLocks32 As Long: cLocks32 = MemLong(UnsignedAdd(pSa32, 8))
+                            Dim pvData32 As LongPtr: pvData32 = MemLongPtr(UnsignedAdd(pSa32, 12))
+                            If cDims32 >= 1 And cDims32 <= 8 And cLocks32 = 0 And pvData32 = 0 And (fFeat32 And &H10&) = &H10& Then
+                                off = off + delta32 + 16 + (cDims32 * 8) + 4
+                                matchedSa32 = True
+                                Exit For
+                            End If
+                        End If
+                    Next delta32
+                    If Not matchedSa32 Then Exit For
+                #End If
+            Case &H2069&, &H69&
+                #If x64 Then
+                    off = off + 56
+                #Else
+                    Exit For
+                #End If
+            Case Else
+                Exit For
+        End Select
+    Next dIdx
+
+    If (m.fixedArrCount + m.fixedStrCount) < cInit Then
+        m.hasUnsupportedExHdrInit = True
+    End If
+End Sub
 
 Private Sub BasStubCacheGrow()
     Dim newCap As Long: newCap = m_basStubHashCap * 2
@@ -34835,7 +35081,7 @@ Private Function IsSafeConstPropScalar(ByRef m As JITMethodIR, ByVal off As Long
 End Function
 
 Private Function LocalCopyConstPropPass(ByRef m As JITMethodIR) As Boolean
-    If m.instCount < 3 Or m.fixedArrCount > 0 Or m.recLocalCount > 0 Then Exit Function
+    If m.instCount < 3 Or m.fixedArrCount > 0 Or m.fixedStrCount > 0 Or m.recLocalCount > 0 Then Exit Function
     Dim addrTaken(0 To 255) As Long, addrCnt As Long: addrCnt = 0
     Dim i As Long
     For i = 0 To m.instCount - 1
@@ -35751,7 +35997,7 @@ End Function
 
 Private Sub HoistLoopInvariantsIR(ByRef m As JITMethodIR)
     If (Not m.isEligible) Or m.hasBreakpoint Or m.hasLocalOnError Or m.hasGoSub Then Exit Sub
-    If m.fixedArrCount > 0 Or m.recLocalCount > 0 Then Exit Sub
+    If m.fixedArrCount > 0 Or m.fixedStrCount > 0 Or m.recLocalCount > 0 Then Exit Sub
     If m.instCount < 8 Or m.instCount > 1024 Or m.cbLocals > 4096 Then Exit Sub
 
     Dim maxLoops As Long: maxLoops = 0
@@ -36169,7 +36415,7 @@ Private Function ComputeLoopDepths(ByRef m As JITMethodIR, ByRef outDepth() As L
 End Function
 
 Private Sub AliasLoopArrays(ByRef m As JITMethodIR)
-    If m.fixedArrCount > 0 Or m.instCount < 6 Then Exit Sub
+    If m.fixedArrCount > 0 Or m.fixedStrCount > 0 Or m.instCount < 6 Then Exit Sub
     Dim loopDepth() As Long
     If Not ComputeLoopDepths(m, loopDepth) Then Exit Sub
     Dim i As Long, k As Long
@@ -38489,7 +38735,7 @@ Private Sub EmitPrologue(ByRef m As JITMethodIR)
         EmitB2 &H66, &HC7: EmitModRmBp 0, m_varScratchDisp: EmitI16 0
         Dim skipLocZero64 As Boolean: skipLocZero64 = CanSkipLocalFrameZero(m)
         If (m.cbLocals > 0 And (Not skipLocZero64)) Or m.retType = tyVariant Or m_saCacheCount > 0 Or m.hasLocalOnError _
-           Or m.fixedArrCount > 0 Or m.enumLocalCount > 0 Or m_hasLateCalls Or m_hasErrExtSlots Or m.hasGoSub Or m_lockArrCount > 0 Then
+           Or m.fixedArrCount > 0 Or m.fixedStrCount > 0 Or m.enumLocalCount > 0 Or m_hasLateCalls Or m_hasErrExtSlots Or m.hasGoSub Or m_lockArrCount > 0 Then
             EmitB2 &H31, &HC0                           ' xor eax, eax
             Dim zBytes64 As Long
             If skipLocZero64 Then zBytes64 = 0 Else zBytes64 = (m.cbLocals + 7) And Not 7
@@ -38603,7 +38849,7 @@ Private Sub EmitPrologue(ByRef m As JITMethodIR)
         EmitB2 &H66, &HC7: EmitModRmBp 0, m_varScratchDisp: EmitI16 0
         Dim skipLocZero32 As Boolean: skipLocZero32 = CanSkipLocalFrameZero(m)
         If (m.cbLocals > 0 And (Not skipLocZero32)) Or m.retType = tyVariant Or m_saCacheCount > 0 Or m.hasLocalOnError _
-           Or m.fixedArrCount > 0 Or m.enumLocalCount > 0 Or m_hasLateCalls Or m_hasErrExtSlots Or m.hasGoSub Or m_lockArrCount > 0 Then
+           Or m.fixedArrCount > 0 Or m.fixedStrCount > 0 Or m.enumLocalCount > 0 Or m_hasLateCalls Or m_hasErrExtSlots Or m.hasGoSub Or m_lockArrCount > 0 Then
             EmitB2 &H31, &HC0
             Dim zBytes32 As Long
             If skipLocZero32 Then zBytes32 = 0 Else zBytes32 = (m.cbLocals + 3) And Not 3
@@ -38659,7 +38905,7 @@ End Sub
 Private Function CanSkipLocalFrameZero(ByRef m As JITMethodIR) As Boolean
     If m.cbLocals <= 0 Then CanSkipLocalFrameZero = True: Exit Function
     If m.bstrLocalCount > 0 Or m.saLocalCount > 0 Or m.varLocalCount > 0 _
-       Or m.objLocalCount > 0 Or m.recLocalCount > 0 Or m.fixedArrCount > 0 _
+       Or m.objLocalCount > 0 Or m.recLocalCount > 0 Or m.fixedArrCount > 0 Or m.fixedStrCount > 0 _
        Or m.enumLocalCount > 0 Or m.retUdtSize > 0 Then Exit Function
     If m.retType <> tyVoid Then
         If FindPromotedLocal(m_retLocalDisp) < 0 Then Exit Function
@@ -38686,7 +38932,7 @@ End Function
 Private Function IsMethodTcoEligible(ByRef m As JITMethodIR) As Boolean
     If m.hasLocalOnError Or m.hasGoSub Or m.hasLineNumbers Then Exit Function
     If m.bstrLocalCount > 0 Or m.saLocalCount > 0 Or m.varLocalCount > 0 _
-       Or m.objLocalCount > 0 Or m.recLocalCount > 0 Or m.fixedArrCount > 0 _
+       Or m.objLocalCount > 0 Or m.recLocalCount > 0 Or m.fixedArrCount > 0 Or m.fixedStrCount > 0 _
        Or m.enumLocalCount > 0 Or m_hasLateCalls Or m_lockArrCount > 0 Then Exit Function
     If m.retIsObj Or m.retUdtSize > 0 Then Exit Function
     Select Case m.retType
@@ -39976,7 +40222,7 @@ Private Function EmitInstruction(ByRef m As JITMethodIR, ByRef inst As JITIRInst
             EnsureTosFloatPromoted tyR8
             EmitCheckDateOp
 
-        Case irMidStmtBstr: If Not EmitMidStmtBstrOp() Then Exit Function
+        Case irMidStmtBstr: If Not EmitMidStmtBstrOp(False, inst.arg1) Then Exit Function
         Case irInStrRev: If Not EmitInStrRevOp() Then Exit Function
         Case irReplaceBstr: If Not EmitReplaceBstrOp() Then Exit Function
         Case irStrReverse: If Not EmitStrReverseOp() Then Exit Function
@@ -40169,7 +40415,7 @@ Private Function EmitInstruction(ByRef m As JITMethodIR, ByRef inst As JITIRInst
         Case irStFixedStr: If Not EmitStFixedStrOp(inst.arg1) Then Exit Function
         Case irLdFixedStr: If Not EmitLdFixedStrOp(inst.arg1) Then Exit Function
         Case irByteSubstr: If Not EmitByteSubstrOp(inst.arg1) Then Exit Function
-        Case irMidBStmtBstr: If Not EmitMidStmtBstrOp(True) Then Exit Function
+        Case irMidBStmtBstr: If Not EmitMidStmtBstrOp(True, inst.arg1) Then Exit Function
         Case irInStrB: If Not EmitInStrBOp() Then Exit Function
         Case irGoSub: EmitGoSubOp inst.arg1
         Case irReturn: EmitReturnOp
@@ -43683,7 +43929,7 @@ End Sub
 Private Function MaxOutgoingCallSlots(ByRef m As JITMethodIR) As Long
     Dim maxSlots As Long: maxSlots = 0
     If m.bstrLocalCount > 0 Or m.saLocalCount > 0 Or m.varLocalCount > 0 _
-       Or m.objLocalCount > 0 Or m.enumLocalCount > 0 Or m.fixedArrCount > 0 _
+       Or m.objLocalCount > 0 Or m.enumLocalCount > 0 Or m.fixedArrCount > 0 Or m.fixedStrCount > 0 _
        Or m.recLocalCount > 0 Or m.hasLocalOnError Or m_hasRawErrAccess Or MethodKeepsMeAlive(m) _
        Or m.retType = tyBstr Or m.retType = tyVariant Or m.retType = tySafeArray Or m.retIsObj Then maxSlots = 4
     Dim i As Long
@@ -46747,9 +46993,12 @@ Private Sub EmitCheckDateOp(Optional ByVal errFixup As Long = fkErrOverflow)
     EmitJccFixup &H83, errFixup                                 ' jae .err (>= 2958466.0)
 End Sub
 
-Private Function EmitMidStmtBstrOp(Optional ByVal isBytes As Boolean = False) As Boolean
-    ' Stack: [base+0: ppBstr:Ptr, base+1: start:I4, base+2: len:I4, base+3: rhs:Bstr] (chars or bytes)
-    If m_vsp < 4 Then Exit Function
+Private Function EmitMidStmtBstrOp(Optional ByVal isBytes As Boolean = False _
+                                 , Optional ByVal cchFixed As Long = 0) As Boolean
+    ' Stack: [base+0: ppBstr/pFixedBuf:Ptr, base+1: start:I4, base+2: len:I4, base+3: rhs:Bstr] (chars or bytes)
+    ' When cchFixed = 0: variable-length BSTR* (dereference *ppBstr and read [pDst - 4]).
+    ' When cchFixed > 0: fixed-length WCHAR[cchFixed] buffer (direct pointer, fixed capacity).
+    If cchFixed < 0 Or m_vsp < 4 Then Exit Function
     FlushTosToStack
 
     Dim base As Long: base = m_vsp - 4
@@ -46764,10 +47013,18 @@ Private Function EmitMidStmtBstrOp(Optional ByVal isBytes As Boolean = False) As
     EmitB2 &H85, &HD2: EmitJccFixup &H88, fkErrInvalidCall      ' len < 0 -> Error 5
 
     EmitPtrMovFromBp 1, ppDisp
-    EmitPtrOp2 &H8B, &H9: EmitPtrOp2 &H85, &HC9                 ' rcx/ecx = *ppBstr; test non-null
+    If cchFixed = 0 Then
+        EmitPtrOp2 &H8B, &H9                                    ' rcx/ecx = *ppBstr
+    End If
+    EmitPtrOp2 &H85, &HC9                                       ' test non-null
     EmitJccFixup &H84, fkErrInvalidCall
     If m_isX64 Then
-        EmitHex IIf(isBytes, "44 8B 41 FC 41 39 C0", "44 8B 41 FC 41 D1 E8 41 39 C0")
+        If cchFixed = 0 Then
+            EmitHex IIf(isBytes, "44 8B 41 FC 41 39 C0", "44 8B 41 FC 41 D1 E8 41 39 C0")
+        Else
+            EmitB2 &H41, &HB8: EmitI32 IIf(isBytes, cchFixed * 2, cchFixed) ' mov r8d, lenDst
+            EmitB3 &H41, &H39, &HC0                             ' cmp r8d, eax
+        End If
         EmitJccFixup &H82, fkErrInvalidCall                     ' start > lenDst -> Error 5
         EmitHex "83 E8 01 41 29 C0 41 39 D0 76 03 41 89 D0"
         EmitB2 &H4C, &H8B: EmitModRmBp 1, rhsDisp               ' r9 = pRhs
@@ -46787,7 +47044,12 @@ Private Function EmitMidStmtBstrOp(Optional ByVal isBytes As Boolean = False) As
         EmitJmpKnown posFwd64
         PatchRel32 pJzDone64A: PatchRel32 pJleDone64B: PatchRel32 pJeDone64C: PatchRel32 pJaeDone64D
     Else
-        EmitHex IIf(isBytes, "8B 51 FC 39 C2", "8B 51 FC D1 EA 39 C2")
+        If cchFixed = 0 Then
+            EmitHex IIf(isBytes, "8B 51 FC 39 C2", "8B 51 FC D1 EA 39 C2")
+        Else
+            EmitB1 &HBA: EmitI32 IIf(isBytes, cchFixed * 2, cchFixed) ' mov edx, lenDst
+            EmitB2 &H39, &HC2                                   ' cmp edx, eax
+        End If
         EmitJccFixup &H82, fkErrInvalidCall
         EmitHex "83 E8 01 29 C2"
         EmitB1 &H3B: EmitModRmBp 2, lenDisp
@@ -55068,6 +55330,39 @@ Private Sub EmitInitPhase8PrologueState(ByRef m As JITMethodIR)
             End If
         End If
     Next i
+
+    If m.fixedStrCount > 0 Then
+        ' Allocate & zero-initialize local heap-backed fixed-length strings (String * >=65) as real OLE BSTRs;
+        ' slots are registered in m.bstrLocals so EmitEpilogue frees them on both normal return and error unwind.
+        Dim pAllocFs As LongPtr: pAllocFs = GetOleSysAllocStringLen(m_isX64)
+        Dim fsI As Long
+        For fsI = 0 To m.fixedStrCount - 1
+            Dim fsDisp As Long: fsDisp = BpDisp(m.fixedStrs(fsI).frameOff)
+            Dim fsCch As Long: fsCch = m.fixedStrs(fsI).cchFixed
+            If m_isX64 Then
+                EmitB2 &H31, &HC9                               ' xor ecx, ecx (psz = NULL)
+                EmitB1 &HBA: EmitI32 fsCch                      ' mov edx, cchFixed
+            Else
+                EmitB1 &H68: EmitI32 fsCch                      ' push cchFixed
+                EmitB2 &H6A, &H0                                ' push 0
+            End If
+            EmitCallNativePtr pAllocFs
+            EmitPtrMovToBp 0, fsDisp                            ' store BSTR* in local slot
+            EmitPtrOp2 &H85, &HC0                               ' test rax/eax, rax/eax
+            Dim jnzFsOk As Long: jnzFsOk = EmitJcc8(&H75)
+            EmitB1 &HB8: EmitI32 &H800A0007                     ' VBA Error 7: Out of memory
+            EmitJmpFixup fkLeaveRetWithHr
+            PatchRel8 jnzFsOk
+            If m_isX64 Then
+                EmitB3 &H48, &H89, &HC1                         ' mov rcx, rax (pDst)
+                EmitB1 &HBA: EmitI32 (fsCch * 2)                ' mov edx, cbBytes
+            Else
+                EmitB1 &H68: EmitI32 (fsCch * 2)                ' push cbBytes
+                EmitB1 &H50                                     ' push eax
+            End If
+            EmitCallNativePtr m_pApiRtlZeroMem
+        Next fsI
+    End If
 End Sub
 
 Private Sub EmitMapOleVarHr()
