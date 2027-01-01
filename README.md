@@ -7,7 +7,7 @@ A single-module, pure-VBA runtime JIT compiler ([`src/LibNativeJIT.bas`](src/Lib
 - **Zero trust settings needed** — does **not** require *"Trust access to the VBA project object model"*.
 - **Safe fallback** — any procedure with an active breakpoint (`F9`), `Stop` statement, or unsupported construct stays safely on standard VBA without affecting the rest of your project.
 
-> **Documentation:** See **[API.md](API.md)** for all methods, options, return types, and examples, and **[docs/architecture.html](docs/architecture.html)** for an interactive visual diagram of the JIT compilation pipeline, Lazy/Eager dispatch, and W^X / VBE-Reset safety architecture.
+> **Documentation:** See **[API.md](API.md)** for all methods, options, return types, and examples, and the **[Interactive Architecture Diagram](https://cristianbuse.github.io/VBA-JIT/architecture.html)** ([source](docs/architecture.html)) for a visual guide to the JIT compilation pipeline, Lazy/Eager dispatch, and W^X / VBE-Reset safety architecture.
 
 ---
 
@@ -79,7 +79,7 @@ For full details on all 29 public methods & properties, `JITClassReport`, native
 
 ## Compiler Architecture & Optimization Highlights
 
-> **How it works (visual guide):** Open **[docs/architecture.html](docs/architecture.html)** in a browser for an interactive diagram of the 7-stage compilation pipeline, Lazy vs. Eager dispatch & Break-Mode safety, and W^X / SEH / VBE-Reset recovery.
+> **How it works (visual guide):** Open the **[Interactive Architecture Diagram](https://cristianbuse.github.io/VBA-JIT/architecture.html)** ([local HTML](docs/architecture.html)) for an interactive diagram of the 7-stage compilation pipeline, Lazy vs. Eager dispatch & Break-Mode safety, and W^X / SEH / VBE-Reset recovery.
 
 `LibNativeJIT` is a full single-module P-Code-to-native optimizing JIT targeting both **x64** and **x86** with shared IR analysis and architecture-specific code generation:
 
